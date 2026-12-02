@@ -198,7 +198,9 @@ struct ReleaseManager {
 
             notices += "\n\(source.id) — \(source.commit)\n"
 
-            let names = source.id == "mpv" ? ["Copyright", "LICENSE.GPL", "LICENSE.LGPL"] : [
+            // mpv is built without its GPL-only files, so its LGPL text applies. FFmpeg's LGPL 3.0
+            // is written as additions to the GPL 3.0, so both texts are carried.
+            let names = source.id == "mpv" ? ["Copyright", "LICENSE.LGPL"] : [
                 "LICENSE.md",
                 "COPYING.GPLv3",
                 "COPYING.LGPLv3"
@@ -210,6 +212,15 @@ struct ReleaseManager {
                     encoding: .utf8
                 ) + "\n"
             }
+        }
+
+        // The rest of what the library holds: MPVUI's own packager, the imported AVFoundation
+        // output and every statically linked input, each with its own notice.
+        for name in ["LICENSE", "Build/Patches/AVFOUNDATION_CREDITS.md", "Build/THIRD_PARTY_NOTICES.txt"] {
+            try notices += "\n===== \(name) =====\n" + String(
+                contentsOf: graph.root.appendingPathComponent(name),
+                encoding: .utf8
+            ) + "\n"
         }
 
         return Data(notices.utf8)
