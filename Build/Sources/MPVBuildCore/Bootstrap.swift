@@ -2,6 +2,14 @@ import Foundation
 
 enum Bootstrap {
 
+    /// Whether a tool's first `--version` line is the locked version. The locked ninja
+    /// wheel's binary adds its build after the version: "1.13.2.git.kitware.jobserver-pipe-1".
+    static func reports(_ actual: String?, _ expected: String) -> Bool {
+        guard let actual else { return false }
+
+        return actual == expected || actual.hasPrefix(expected + ".git.")
+    }
+
     static func bin(_ store: ManagedStore, _ lock: ToolchainLock) throws -> URL {
         // A new bootstrap layout must not reuse a version-correct but broken launcher.
         try store.path("toolchains/v2-\(fingerprint(lock))/bin")
@@ -31,7 +39,7 @@ enum Bootstrap {
 
             let destination = bin.appendingPathComponent(asset.id)
 
-            if (try? runner.run(destination.path, ["--version"])) == expected {
+            if reports(try? runner.run(destination.path, ["--version"]), expected) {
                 continue
             }
 
@@ -40,7 +48,7 @@ enum Bootstrap {
 
             for base in ["/opt/homebrew", "/usr/local"] {
                 for candidate in ["\(base)/Cellar/\(formula)/\(expected)/bin/\(asset.id)", "\(base)/bin/\(asset.id)"] {
-                    if (try? runner.run(candidate, ["--version"])) == expected {
+                    if reports(try? runner.run(candidate, ["--version"]), expected) {
                         located = URL(fileURLWithPath: candidate)
                         break
                     }
@@ -124,7 +132,7 @@ enum Bootstrap {
                 try fm.createSymbolicLink(at: destination, withDestinationURL: prefix.appendingPathComponent("bin/pkgconf"))
             }
 
-            try require(runner.run(destination.path, ["--version"]) == expected, "Bootstrapped tool version mismatch: \(asset.id)")
+            try require(reports(runner.run(destination.path, ["--version"]), expected), "Bootstrapped tool version mismatch: \(asset.id)")
             print("Installed locked \(asset.id) \(expected)")
         }
     }

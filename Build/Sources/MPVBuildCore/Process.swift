@@ -188,7 +188,7 @@ struct Runner: Sendable {
             }
 
             try require(
-                name == "nasm" ? actual.hasPrefix(expected + " ") : actual == expected,
+                name == "nasm" ? actual.hasPrefix(expected + " ") : Bootstrap.reports(actual, expected),
                 "\(name): expected '\(expected)', found '\(actual)'"
             )
 
