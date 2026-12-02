@@ -1,0 +1,28 @@
+diff --git a/video/out/vo_avfoundation.m b/video/out/vo_avfoundation.m
+--- a/video/out/vo_avfoundation.m
++++ b/video/out/vo_avfoundation.m
+@@ -2725,12 +2725,23 @@
+     CVPixelBufferRef sub = p->cachedSubtitleBuffer;
+     if (!sub) return nil;
+     CGColorSpaceRef cs = CVImageBufferGetColorSpace(videoBuffer);
++    // An untagged frame has no color space. Use the same sRGB default as the
++    // video image in this path, so the subtitle still draws.
++    CGColorSpaceRef fallback = NULL;
+     if (!cs) {
++        fallback = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
++        cs = fallback;
++    }
++    if (!cs) {
+         MP_ERR(vo, "MPVUI_NATIVE_VIDEO_UNSUPPORTED: no color space for native CI overlay\n");
+         return nil;
+     }
+     struct avf_overlay_color color = get_overlay_color(vo, videoBuffer);
+-    return avf_cached_subtitle_image(&p->subtitleImageCache, sub, cs, &color);
++    // The cache retains its own reference to the color space.
++    CIImage *image = avf_cached_subtitle_image(&p->subtitleImageCache, sub, cs, &color);
++    if (fallback)
++        CGColorSpaceRelease(fallback);
++    return image;
+ }
+ 
+ static CVPixelBufferRef composite_yuv_frame(struct vo *vo, CVPixelBufferRef videoBuffer,

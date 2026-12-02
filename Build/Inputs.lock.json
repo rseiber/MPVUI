@@ -1267,6 +1267,14 @@
           "sha256": "8f94c950fbd683c6208377f0aa4ce5df3aa187721634f6a927fb65009c1a85fc"
         },
         {
+          "id": "0032-default-subtitle-overlay-color-space",
+          "path": "Build/Patches/mpv/0032-default-subtitle-overlay-color-space.patch",
+          "platforms": [
+            "apple"
+          ],
+          "sha256": "c8157b160e038ec1ff7139e7853254d5918d5a62418aca805c1dbdf96cb1a60e"
+        },
+        {
           "id": "0012-display-untimed-bitmap-subtitles",
           "path": "Build/Android/Patches/0012-display-untimed-bitmap-subtitles.patch",
           "platforms": [

@@ -28,6 +28,7 @@
 | [0008-mpv-gles-bitmap-subtitles](Android/Patches/0008-mpv-gles-bitmap-subtitles.patch)                                               | Android        | Support bitmap subtitle textures on OpenGL ES devices without native BGRA texture support.                                         |
 | [0019-avfoundation-buffer-reuse-and-subtitle-compositing](Patches/mpv/0019-avfoundation-buffer-reuse-and-subtitle-compositing.patch) | Apple          | Reuse frame buffers and color metadata, and reduce work when composing native subtitles.                                           |
 | [0020-unavailable-pixel-aspect-ratio](Patches/mpv/0020-unavailable-pixel-aspect-ratio.patch)                                         | Apple, Android | Omit unavailable pixel aspect ratios so invalid values don't trigger repeated state updates.                                       |
+| [0032-default-subtitle-overlay-color-space](Patches/mpv/0032-default-subtitle-overlay-color-space.patch)                             | Apple          | Give native subtitle overlays the same sRGB default as the video image when a frame carries no color space.                       |
 
 ## FFmpeg
 
