@@ -226,7 +226,6 @@ enum FFmpegFlags {
         "--enable-filter=atempo",
         "--enable-filter=atrim",
         "--enable-filter=bwdif",
-        "--enable-filter=delogo",
         "--enable-filter=equalizer",
         "--enable-filter=estdif",
         "--enable-filter=firequalizer",

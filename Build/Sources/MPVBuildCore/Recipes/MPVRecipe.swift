@@ -9,7 +9,7 @@ enum MPVRecipe {
         var options = [
             "-Dlibmpv=true",
             "-Dcplayer=false",
-            "-Dgpl=true",
+            "-Dgpl=false",
             "-Dbuild-date=false",
             "-Dauto_features=disabled",
             "-Dzlib=enabled",
@@ -190,6 +190,9 @@ enum MPVRecipe {
         for feature in ["HAVE_ZLIB", "HAVE_VO_AVFOUNDATION", "HAVE_AVFOUNDATION", "HAVE_VULKAN", "HAVE_MOLTENVK", "HAVE_VIDEOTOOLBOX_PL"] {
             try require(config.contains("#define \(feature) 1"), "mpv configuration lost required \(feature)")
         }
+
+        // The library is distributed under the LGPL, so no GPL-only mpv code may be built.
+        try require(config.contains("#define HAVE_GPL 0"), "mpv configuration enabled GPL-only code")
 
         if c.slice.platform == "xros" {
             try require(

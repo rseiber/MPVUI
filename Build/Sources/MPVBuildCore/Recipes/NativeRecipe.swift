@@ -216,7 +216,6 @@ enum FFmpegRecipe {
             "--cxx=/usr/bin/clang++",
             "--disable-debug",
             "--enable-stripping",
-            "--enable-gpl",
             "--host-cc=/usr/bin/clang",
             "--host-cflags=@mpvbuild-hostflags.rsp",
             "--host-ldflags=@mpvbuild-hostflags.rsp",
@@ -253,15 +252,13 @@ enum FFmpegRecipe {
             "libplacebo",
             "libdav1d",
             "libdovi",
-            "libuavs3d",
-            "libsmbclient"
+            "libuavs3d"
         ] {
             try require(c.dependencies[id] != nil, "Missing explicit FFmpeg dependency \(id)")
             args.append("--enable-" + id)
         }
 
         args += [
-            "--enable-protocol=libsmbclient",
             "--enable-decoder=libdav1d",
             "--enable-decoder=libuavs3d",
             "--enable-filter=ass",
@@ -323,6 +320,15 @@ enum FFmpegRecipe {
         let config = build.appendingPathComponent("config.h")
         var text = try String(contentsOf: config, encoding: .utf8)
         try require(text.contains("#define CONFIG_ZLIB 1"), "FFmpeg must support zlib-compressed Matroska tracks")
+
+        // The library is distributed under the LGPL version 3, so FFmpeg must not enable GPL parts.
+        for line in ["#define CONFIG_GPL 0", "#define CONFIG_VERSION3 1", "#define FFMPEG_LICENSE \"LGPL version 3 or later\""] {
+            try require(text.contains(line), "FFmpeg license configuration changed: expected \(line)")
+        }
+
+        for protocolName in ["HTTPS", "TLS"] {
+            try require(components.contains("#define CONFIG_\(protocolName)_PROTOCOL 1"), "FFmpeg lost the \(protocolName.lowercased()) protocol")
+        }
 
         if assemblyEnabled {
             let assemblyFeature = c.arch == "x86_64" ? "X86ASM" : "NEON"
