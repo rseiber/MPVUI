@@ -67,7 +67,15 @@ enum Bootstrap {
                 try Archive.extract(archive, to: directory, runner: runner)
 
                 if asset.id == "ninja" {
-                    let binary = directory.appendingPathComponent("ninja/data/bin/ninja")
+                    // Older ninja wheels keep the binary in the package's data folder; the
+                    // locked 1.13.2 wheel has it as a wheel script, in ninja-<version>.data/scripts.
+                    let scripts = try fm.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+                        .filter { $0.lastPathComponent.hasSuffix(".data") }
+                        .map { $0.appendingPathComponent("scripts/ninja") }
+
+                    guard let binary = ([directory.appendingPathComponent("ninja/data/bin/ninja")] + scripts).first(where: exists)
+                    else { throw BuildError("The ninja wheel holds no ninja binary") }
+
                     try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: binary.path)
                     try remove(destination)
                     try fm.createSymbolicLink(at: destination, withDestinationURL: binary)
