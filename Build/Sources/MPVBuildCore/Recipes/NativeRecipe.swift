@@ -226,7 +226,7 @@ enum FFmpegRecipe {
             "--ignore-tests=TESTS",
             "--enable-audiotoolbox",
             "--enable-videotoolbox",
-            "--disable-securetransport",
+            "--enable-securetransport",
             // FFmpeg 9 compiles Vulkan shaders ahead of time with a host tool.
             "--glslc=\(c.runner.executable("glslc").path)",
         ]
@@ -241,8 +241,6 @@ enum FFmpegRecipe {
         }
 
         for id in [
-            "gmp",
-            "gnutls",
             "libfreetype",
             "libharfbuzz",
             "libfribidi",
@@ -324,6 +322,11 @@ enum FFmpegRecipe {
         // The library is distributed under the LGPL version 3, so FFmpeg must not enable GPL parts.
         for line in ["#define CONFIG_GPL 0", "#define CONFIG_VERSION3 1", "#define FFMPEG_LICENSE \"LGPL version 3 or later\""] {
             try require(text.contains(line), "FFmpeg license configuration changed: expected \(line)")
+        }
+
+        // https runs on Apple's SecureTransport; GnuTLS must not come back in beside it.
+        for line in ["#define CONFIG_SECURETRANSPORT 1", "#define CONFIG_GNUTLS 0"] {
+            try require(text.contains(line), "FFmpeg TLS configuration changed: expected \(line)")
         }
 
         for protocolName in ["HTTPS", "TLS"] {

@@ -5,7 +5,6 @@ first in SOURCE_NOTICES.txt, the AVFoundation video output and native audio
 imported into mpv (see AVFOUNDATION_CREDITS.md above), MPVUI's own media
 packager, and these libraries, each linked in statically:
 
-  GnuTLS 3.8.11, Nettle 3.10 with hogweed, GMP 6.2.1
   FreeType 2.14.3, FriBidi 1.0.16, HarfBuzz 14.2.0, libass 0.17.5,
   libunibreak 6.1, libbluray 1.4.0 with libudfread, uavs3d 1.2.1-fix,
   libdovi 3.3.2, MoltenVK 1.4.2, shaderc 2026.1 with glslang, SPIRV-Tools and
@@ -27,54 +26,6 @@ build this repository's recipe with another version of the library.
 
 This software is based in part on the work of the Independent JPEG Group.
 (FFmpeg's jfdctfst.c, jfdctint_template.c and jrevdct.c.)
-
-===== GnuTLS 3.8.11 (https://gitlab.com/gnutls/gnutls, tag 3.8.11) =====
-
-License: GNU Lesser General Public License version 2.1 or later (the LGPL
-2.1 text is above). From its README.md:
-
-# Licensing
-
-The GnuTLS distribution consists of the main libraries (libgnutls and
-libdane, located in the lib/ and libdane/ directories), gnutls-openssl
-extra library (in the extra/ directory), applications (in the src/
-directory), tests (in the tests/ directory) and documentation.
-
-Since GnuTLS version 3.1.10, the main libraries are released under the
-GNU Lesser General Public License version 2.1 or later (LGPLv2+, see
-COPYING.LESSERv2 for the license terms), while the others are under
-the GNU General Public License version 3 or later (GPLv3+, see COPYING
-for the license terms), unless otherwise specified in the indivual
-source files.
-
-The documentation in the doc/ directory is under the GNU Free
-Documentation License version 1.3 or later (GFDLv1.3+).
-
-
-Note, however, that the nettle and the gmp libraries which are GnuTLS
-dependencies, are distributed under a LGPLv3+ or GPLv2+ dual
-license. As such binaries linking to them need to adhere to either
-LGPLv3+ or the GPLv2+ license.
-
-For any copyright year range specified as YYYY-ZZZZ in this package
-note that the range specifies every single year in that closed interval.
-
-===== Nettle 3.10 with hogweed (https://www.lysator.liu.se/~nisse/nettle/) =====
-
-License: GNU Lesser General Public License version 3 or later, or GNU
-General Public License version 2 or later, at the user's choice. Used here
-under the LGPL 3.0 or later (the text is above). From its README:
-
-GNU Nettle is free software; you can redistribute it and/or modify it
-under the terms contained in the files COPYING* (see the manual for
-information on how these licenses apply).
-
-===== GMP 6.2.1 (https://gmplib.org) =====
-
-License: GNU Lesser General Public License version 3 or later, or GNU
-General Public License version 2 or later, at the user's choice. Used here
-under the LGPL 3.0 or later (the text is above).
-Copyright Free Software Foundation, Inc.
 
 ===== FreeType 2.14.3 (https://freetype.org, tag VER-2-14-3) =====
 
