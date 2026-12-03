@@ -148,7 +148,7 @@ class NativeInputTests(unittest.TestCase):
         self.assertEqual((source["ref"], source["commit"], source["version"]), ("master", "b" * 40, "master"))
         self.assertEqual(changes[0].version, "master")
         with self.assertRaisesRegex(ValueError, "single source"):
-            update_dependencies.prepare_update(ROOT, "sdk-mpvkit-openssl-build", upstream, ref="1.0")
+            update_dependencies.prepare_update(ROOT, "sdk-mpvkit-libass-build", upstream, ref="1.0")
 
     def test_versioned_refs_drop_only_release_prefixes(self):
         self.assertEqual(update_dependencies.source_version("v0.40.0"), "0.40.0")
@@ -192,7 +192,7 @@ class NativeInputTests(unittest.TestCase):
         self.assertEqual(load(ROOT), self.lock)
 
     def test_sdk_update_preserves_shared_and_android_inputs(self):
-        dependencies = update_dependencies.sdk_groups(self.lock)["sdk-mpvkit-openssl-build"]
+        dependencies = update_dependencies.sdk_groups(self.lock)["sdk-mpvkit-libass-build"]
         assets = []
         for dependency in dependencies:
             for asset in [dependency] + dependency["runtime"]:
@@ -206,7 +206,7 @@ class NativeInputTests(unittest.TestCase):
             def asset_digest(self, asset):
                 return "a" * 64
 
-        outputs, changes = update_dependencies.prepare_update(ROOT, "sdk-mpvkit-openssl-build", Upstream())
+        outputs, changes = update_dependencies.prepare_update(ROOT, "sdk-mpvkit-libass-build", Upstream())
         self.assertEqual(list(outputs), [LOCK_PATH])
         updated = json.loads(outputs[LOCK_PATH])
         self.assertEqual(inputs_for(updated, "android"), inputs_for(self.lock, "android"))
