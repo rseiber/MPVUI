@@ -11,7 +11,7 @@ private let binaryTargets: [Target] = android ? [] : [
     .binaryTarget(
         name: "Libmpv",
         url: "https://github.com/rseiber/MPVUI/releases/download/0.11.0-lgpl.2/Libmpv.xcframework.zip",
-        checksum: "e96b861ef94822c8f10d9dd8f1271d61e7cf87739aac9ff4d9cb72694b08439d"
+        checksum: "cc3c172f9ec1c094727b4d6cda28ef2e8af0dfa180ddda5b6a1b39d5d84bdef7"
     ),
 ]
 // MPVBUILD_BINARY_TARGETS_END
