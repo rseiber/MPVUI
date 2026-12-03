@@ -12,9 +12,9 @@ packager, and these libraries, each linked in statically:
   uchardet 0.0.8
 
 The library as a whole is distributed under the GNU Lesser General Public
-License version 3 or later. The texts of the LGPL 2.1, the LGPL 3.0 and the
-GPL 3.0 that the LGPL 3.0 builds on are above, with mpv's and FFmpeg's
-notices. Each library below keeps its own license, named with it.
+License version 3. The texts of the LGPL 2.1, the LGPL 3.0 and the GPL 3.0
+that the LGPL 3.0 builds on are above, with mpv's and FFmpeg's notices.
+Each library below keeps its own license, named with it.
 
 Every input except mpv and FFmpeg arrives prebuilt from the mpvkit build
 projects' releases (https://github.com/mpvkit), each pinned by its sha256 in
@@ -451,6 +451,11 @@ its source at crates.io:
   anyhow 1.0.98, bitvec 1.0.1, bitvec_helpers 3.1.6, bitstream-io 2.6.0,
   crc 3.3.0, crc-catalog 2.4.0, funty 2.0.0, radium 0.7.0, tap 1.0.1,
   tinyvec 1.9.0 (also under the zlib license), wyz 0.5.1, libc 0.2
+
+The Rust standard library is itself built with further crates, among
+them, as the binary shows, addr2line 0.25.1, gimli 0.32.3, object 0.37.3
+and rustc-demangle 0.1.26. Each crate's own license file, with its
+copyright lines, is in its source at crates.io.
 
 ===== MoltenVK 1.4.2 (https://github.com/KhronosGroup/MoltenVK, tag v1.4.2) =====
 
@@ -2062,6 +2067,11 @@ SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 License: GNU Lesser General Public License version 2.1 or later (the text is
 above; its LICENSE file at the tag is that text).
+
+libplacebo builds in the code of two other projects, as its symbols show:
+fast_float, the number parser in its convert.cc, and an OpenGL and EGL
+loader made by the glad generator, in its opengl_loader_gl.c and
+opengl_loader_egl.c. Their own license notices are not yet quoted here.
 
 ===== dav1d 1.5.3 (https://code.videolan.org/videolan/dav1d, tag 1.5.3) =====
 
