@@ -52,22 +52,25 @@ static int64_t mp_time_ns(void) { return now; }
 @end
 
 @interface TestPlayer : NSObject
-@property float rate;
+@property(nonatomic) float rate;
 @property float volume;
 @property BOOL muted;
 @property(retain) NSError *error;
 @property AVPlayerTimeControlStatus timeControlStatus;
 @property int hostTimedRates;
 @end
-// How long the player takes to accept a rate at a host time.
+// How long the player takes to accept a rate.
 static int64_t rate_call_ns;
 @implementation TestPlayer
+- (void)setRate:(float)rate {
+    _rate = rate;
+    now += rate_call_ns;
+}
 - (void)setRate:(float)rate time:(CMTime)itemTime atHostTime:(CMTime)hostClockTime {
     (void)itemTime;
     (void)hostClockTime;
     self.rate = rate;
     self.hostTimedRates++;
-    now += rate_call_ns;
 }
 - (void)dealloc {
     [_error release];
@@ -321,12 +324,13 @@ static void test_speed(void) {
     // would start it before the sound is loaded.
     avp_set_speed(&a, 1.25);
     assert(p.avp_start_deadline >= 0 && p.player.rate == 1.25f && !p.player.hostTimedRates && a.speed_changes == 2);
-    // Once the clock runs, the same item goes on at the new speed, from now.
+    // Once the clock runs, the same item goes on at the new speed. A rate at
+    // a host time would sometimes stop its sound and clock for five seconds.
     p.item.observedTime = CMTimeMake(1, 2);
     avp_update_transport(&a);
     assert(p.avp_start_deadline < 0);
     avp_set_speed(&a, 1.5);
-    assert(p.player.rate == 1.5f && p.player.hostTimedRates == 1 && a.speed_changes == 3 && !p.item.seeks && !a.fallback_requests);
+    assert(p.player.rate == 1.5f && !p.player.hostTimedRates && a.speed_changes == 3 && !p.item.seeks && !a.fallback_requests);
     // Below speed 1 only an item that plays slow forward keeps going.
     p.item.canPlaySlowForward = YES;
     avp_set_speed(&a, 0.75);
@@ -340,8 +344,8 @@ static void test_speed(void) {
     assert(p.player.rate == 0 && buffer.output_speed == 1.5);
 }
 
-// The player goes on at the new rate from the host time given, and the call
-// returns later. What the engine reckons is right from that host time.
+// The player goes on at the new rate from the call on, and the call returns
+// later. What the engine reckons is right from the call on.
 static void test_speed_change_instant(void) {
     struct priv p = state();
     struct buffer_state buffer = clock_state();
@@ -355,7 +359,7 @@ static void test_speed_change_instant(void) {
     rate_call_ns = MP_TIME_MS_TO_NS(80);
     avp_set_speed(&a, 0.5);
     rate_call_ns = 0;
-    assert(p.player.hostTimedRates == 1 && now == MP_TIME_S_TO_NS(1) + MP_TIME_MS_TO_NS(80));
+    assert(!p.player.hostTimedRates && now == MP_TIME_S_TO_NS(1) + MP_TIME_MS_TO_NS(80));
     // Two seconds after the change, one of the two queued has played.
     assert(device_clock_delay(&buffer, MP_TIME_S_TO_NS(3)) == MP_TIME_S_TO_NS(1));
 }

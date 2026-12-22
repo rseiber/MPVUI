@@ -6,15 +6,16 @@ the synchronizer's own at that host time. The engine reckoned its own clock
 of either output from yet a later instant, once the rate call had returned,
 and was off by that delay until the next read. It now reckons from the
 instant the new rate took effect. The compressed output set its rate at the
-current host time even while a new item still primed, and with a host time
-the player does not wait for the sound to load. Until its clock starts, the
-rate is set plainly. Two verbose lines tell how long the PCM rate call took
-and how far the first read after it moved the engine's clock.
+current host time. AVPlayer then sometimes stood still for five seconds, sound
+and clock, and an item that still primed started its clock without waiting for
+the sound to load. The rate is now always set plainly. Two verbose lines tell
+how long the PCM rate call took and how far the first read after it moved the
+engine's clock.
 
 diff --git a/audio/out/ao_avfoundation.m b/audio/out/ao_avfoundation.m
 --- a/audio/out/ao_avfoundation.m
 +++ b/audio/out/ao_avfoundation.m
-@@ -1183,15 +1183,23 @@ static bool set_pause(struct ao *ao, bool paused)
+@@ -1183,15 +1183,17 @@ static bool set_pause(struct ao *ao, bool paused)
  static void avp_set_speed(struct ao *ao, double speed)
  {
      struct priv *p = ao->priv;
@@ -26,24 +27,18 @@ diff --git a/audio/out/ao_avfoundation.m b/audio/out/ao_avfoundation.m
 -        // once; after a plain setRate it stood still for a moment.
 -        [p->player setRate:speed time:kCMTimeInvalid
 -                atHostTime:CMClockGetTime(CMClockGetHostTimeClock())];
-+        if (p->avp_start_deadline >= 0) {
-+            // The item still primes. A rate at a host time would start its
-+            // clock without waiting for the sound to load.
-+            [p->player setRate:speed];
-+        } else {
-+            // Given the host time, the player's clock goes on at the new rate
-+            // at once; after a plain setRate it stood still for a moment.
-+            CMTime host = CMClockGetTime(CMClockGetHostTimeClock());
-+            changed_ns = mp_time_ns();
-+            [p->player setRate:speed time:kCMTimeInvalid atHostTime:host];
-+        }
++        // Never at a host time: AVPlayer then sometimes waits five seconds for
++        // itself, with the sound and its clock standing still, or sets the
++        // clock far back. An item that still primes would also start its
++        // clock without waiting for the sound to load.
++        [p->player setRate:speed];
      }
 -    ao_output_speed_changed(ao, speed);
 +    ao_output_speed_changed(ao, speed, changed_ns);
  }
  
  // On p->queue: the synchronizer plays the queued samples at the new speed
-@@ -1199,19 +1207,25 @@ static void avp_set_speed(struct ao *ao, double speed)
+@@ -1199,19 +1201,25 @@ static void avp_set_speed(struct ao *ao, double speed)
  static void pcm_set_speed(struct ao *ao, double speed)
  {
      struct priv *p = ao->priv;

@@ -34,7 +34,7 @@
 | [0035-compressed-audio-output-speed](Patches/mpv/0035-compressed-audio-output-speed.patch)                                           | Apple          | Play AC-3 and E-AC-3 at speeds from 0.5 to 2 in the compressed output instead of rebuilding it as PCM.                            |
 | [0036-native-audio-output-mute](Patches/mpv/0036-native-audio-output-mute.patch)                                                     | Apple          | Mute the native PCM renderer, not the samples, so a mute is heard at once. `ao-mute` sets the same mute: the last write wins.     |
 | [0037-picture-output-speed](Patches/mpv/0037-picture-output-speed.patch)                                                             | Apple          | Tell the picture output a change of speed, so the frames it holds play it at once. A title without sound no longer refills.       |
-| [0038-audio-output-rate-fixes](Patches/mpv/0038-audio-output-rate-fixes.patch)                                                       | Apple          | Set the PCM rate and the core's clock at one host time, and the compressed rate plainly while a new item primes.                  |
+| [0038-audio-output-rate-fixes](Patches/mpv/0038-audio-output-rate-fixes.patch)                                                       | Apple          | Set the PCM rate and the core's clock at one host time, and the compressed rate plainly.                                          |
 
 ## FFmpeg
 
