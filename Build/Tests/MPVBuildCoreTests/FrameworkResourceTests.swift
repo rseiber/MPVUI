@@ -2,7 +2,7 @@ import Foundation
 @testable import MPVBuildCore
 import Testing
 
-struct PrivacyManifestTests {
+struct FrameworkResourceTests {
 
     private var root: URL {
         URL(fileURLWithPath: #filePath)
@@ -12,12 +12,16 @@ struct PrivacyManifestTests {
             .deletingLastPathComponent()
     }
 
-    @Test(arguments: ["ios", "macos", "maccatalyst"])
-    func `framework privacy manifests survive platform packaging`(platform: String) throws {
+    @Test(arguments: ["ios", "macos", "maccatalyst"], ["PrivacyInfo.xcprivacy", "SOURCE_NOTICES.txt"])
+    func `framework resources survive platform packaging`(platform: String, name: String) throws {
         let native = try read(NativeLock.self, root.appendingPathComponent("Build/Inputs.lock.json"))
         let slice = try #require(native.apple.slices.first { $0.id == platform })
-        let manifest = try Data(contentsOf: root.appendingPathComponent("Build/PrivacyInfo.xcprivacy"))
-        let directory = fm.temporaryDirectory.appendingPathComponent("privacy-manifest-tests-\(UUID())")
+        let resources = try [
+            "PrivacyInfo.xcprivacy": Data(contentsOf: root.appendingPathComponent("Build/PrivacyInfo.xcprivacy")),
+            "SOURCE_NOTICES.txt": Data("Every bundled library's notice".utf8),
+        ]
+        let expected = try #require(resources[name])
+        let directory = fm.temporaryDirectory.appendingPathComponent("framework-resource-tests-\(UUID())")
         defer { try? fm.removeItem(at: directory) }
 
         let framework = directory.appendingPathComponent("Libmpv.framework")
@@ -33,27 +37,29 @@ struct PrivacyManifestTests {
             PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0),
             framework.appendingPathComponent("Info.plist")
         )
-        try put(manifest, framework.appendingPathComponent("PrivacyInfo.xcprivacy"))
+        for (file, data) in resources {
+            try put(data, framework.appendingPathComponent(file))
+        }
 
         if platform == "macos" || platform == "maccatalyst" {
             try Packager.versionFramework(framework, binary: "Libmpv")
-            #expect(!exists(framework.appendingPathComponent("PrivacyInfo.xcprivacy")))
+            #expect(!exists(framework.appendingPathComponent(name)))
         }
 
-        try Packager.verifyPrivacyManifest(framework, slice: slice, expected: manifest)
+        try Packager.verifyResource(name, in: framework, slice: slice, expected: expected)
         let bundle = try #require(Bundle(url: framework))
-        let resource = try #require(bundle.url(forResource: "PrivacyInfo", withExtension: "xcprivacy"))
-        #expect(try Data(contentsOf: resource) == manifest)
+        let resource = try #require(bundle.url(forResource: name, withExtension: nil))
+        #expect(try Data(contentsOf: resource) == expected)
 
-        try put(Data("invalid manifest".utf8), resource)
-        #expect(throws: BuildError.self) { try Packager.verifyPrivacyManifest(framework, slice: slice, expected: manifest) }
+        try put(Data("changed".utf8), resource)
+        #expect(throws: BuildError.self) { try Packager.verifyResource(name, in: framework, slice: slice, expected: expected) }
 
         try remove(resource)
-        #expect(throws: BuildError.self) { try Packager.verifyPrivacyManifest(framework, slice: slice, expected: manifest) }
+        #expect(throws: BuildError.self) { try Packager.verifyResource(name, in: framework, slice: slice, expected: expected) }
 
-        // A manifest at the XCFramework root cannot substitute for the framework resource.
-        try put(manifest, directory.appendingPathComponent("PrivacyInfo.xcprivacy"))
-        #expect(throws: BuildError.self) { try Packager.verifyPrivacyManifest(framework, slice: slice, expected: manifest) }
+        // A copy at the XCFramework root cannot substitute for the framework resource.
+        try put(expected, directory.appendingPathComponent(name))
+        #expect(throws: BuildError.self) { try Packager.verifyResource(name, in: framework, slice: slice, expected: expected) }
     }
 
     @Test

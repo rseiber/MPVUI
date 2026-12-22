@@ -1,0 +1,232 @@
+Subject: [PATCH] Play a change of speed in the picture output at once
+
+The picture output showed the frames it held at the old speed. Its
+timebase took a new rate only from the first frame made after the change,
+which reaches it about 128 ms ahead, so on a change to a slower speed the
+last picture stayed up until that frame came. Where the core now refills
+nothing, it tells the output the new speed. The timebase keeps its time
+and its trim and changes only its rate, so the frames already handed over
+play the new speed at once. A frame queued before the change carries the
+old speed and a schedule made for it, and no longer sets them back. A
+title without sound no longer refills either where the output takes the
+speed. Its wait for the next frame was reckoned at the old speed and is
+set by no sound clock, so what is left of it changes with the speed. The
+host presentation, used on Apple TV, is unchanged.
+
+diff --git a/player/command.c b/player/command.c
+--- a/player/command.c
++++ b/player/command.c
+@@ -8272,16 +8272,23 @@ void mp_option_run_callback(struct MPContext *mpctx, struct mp_option_callback *
+         // current position before interpreting their delays with the new rate.
+         // Refresh seeks preserve pause state and queued/in-progress user seeks.
+         // An audio output that plays the speed itself needs none: its queue
+-        // follows the change at once, and every queued frame keeps its rate.
+-        if (opt_ptr == &opts->playback_speed && mpctx->playback_initialized &&
+-            mpctx->demuxer && mpctx->demuxer->seekable &&
+-            mpctx->audio_speed != opts->playback_speed * mpctx->speed_factor_a &&
+-            !audio_output_takes_speed_change(mpctx))
+-        {
++        // follows the change at once. Neither does a picture output that
++        // takes it: its frames play the new speed from now on. Without sound,
++        // the picture output alone decides.
++        bool refill = opt_ptr == &opts->playback_speed &&
++            mpctx->playback_initialized && mpctx->demuxer &&
++            mpctx->demuxer->seekable &&
++            mpctx->audio_speed != opts->playback_speed * mpctx->speed_factor_a;
++        if (refill && mpctx->ao_chain && !audio_output_takes_speed_change(mpctx))
+             issue_refresh_seek(mpctx, MPSEEK_EXACT);
+-        }
+ 
++        double old_speed = mpctx->video_speed;
+         update_playback_speed(mpctx);
++        if (opt_ptr == &opts->playback_speed) {
++            bool picture = video_output_takes_speed_change(mpctx, old_speed);
++            if (refill && !mpctx->ao_chain && !picture)
++                issue_refresh_seek(mpctx, MPSEEK_EXACT);
++        }
+         mp_wakeup_core(mpctx);
+     }
+ 
+diff --git a/player/core.h b/player/core.h
+--- a/player/core.h
++++ b/player/core.h
+@@ -677,5 +677,6 @@ void mp_force_video_refresh(struct MPContext *mpctx);
+ void uninit_video_out(struct MPContext *mpctx);
+ void uninit_video_chain(struct MPContext *mpctx);
+ double calc_average_frame_duration(struct MPContext *mpctx);
++bool video_output_takes_speed_change(struct MPContext *mpctx, double old_speed);
+ 
+ #endif /* MPLAYER_MP_CORE_H */
+diff --git a/player/video.c b/player/video.c
+--- a/player/video.c
++++ b/player/video.c
+@@ -95,6 +95,37 @@ static void vo_chain_reset_state(struct vo_chain *vo_c)
+     vo_c->underrun_signaled = false;
+ }
+ 
++// Call after update_playback_speed(), with the video speed before it. Tells the
++// picture output the new speed. True if the frames it holds play it from now
++// on, so they need no refill.
++bool video_output_takes_speed_change(struct MPContext *mpctx, double old_speed)
++{
++    struct vo_chain *vo_c = mpctx->vo_chain;
++    if (!mpctx->video_out || !vo_c)
++        return false;
++    struct voctrl_playback_speed speed = {
++        .speed = mpctx->video_speed,
++        .last_pts = mpctx->video_pts,
++    };
++    if (vo_control(mpctx->video_out, VOCTRL_SET_PLAYBACK_SPEED, &speed) != VO_TRUE)
++        return false;
++
++    // The wait for the next frame and the length of the last one were reckoned
++    // at the old speed. Playing sound sets the wait anew for each frame, but
++    // without sound what is left of it has to change here. An image is shown
++    // for a time of its own, whatever the speed.
++    double scale = old_speed / mpctx->video_speed;
++    mpctx->last_frame_duration *= scale;
++    bool image = vo_c->is_sparse && !mpctx->ao_chain &&
++                 mpctx->video_status == STATUS_DRAINING;
++    if (!image) {
++        if (!mpctx->paused && mpctx->video_status >= STATUS_PLAYING)
++            mpctx->time_frame -= get_relative_time(mpctx);
++        mpctx->time_frame *= scale;
++    }
++    return true;
++}
++
+ void reset_video_state(struct MPContext *mpctx)
+ {
+     if (mpctx->vo_chain) {
+diff --git a/video/out/vo.h b/video/out/vo.h
+--- a/video/out/vo.h
++++ b/video/out/vo.h
+@@ -129,6 +129,9 @@ enum mp_voctrl {
+     VOCTRL_EXTERNAL_SURFACE_UPDATE,
+     VOCTRL_GET_EXTERNAL_SURFACE_UPDATE,
+     VOCTRL_GET_NATIVE_VIDEO_STATISTICS, // struct voctrl_native_video_statistics*
++    // The speed changed without a refill. VO_TRUE if the queued frames play
++    // the new speed from now on.
++    VOCTRL_SET_PLAYBACK_SPEED,          // struct voctrl_playback_speed*
+ 
+     // Begin VO dragging.
+     VOCTRL_BEGIN_DRAGGING,
+@@ -142,6 +145,13 @@ enum mp_voctrl {
+     VOCTRL_SET_CLIPBOARD,
+ };
+ 
++struct voctrl_playback_speed {
++    double speed;
++    // The last frame queued before the change; it and those before it carry
++    // the old speed.
++    double last_pts;
++};
++
+ struct voctrl_native_video_statistics {
+     // Last enqueued frame: 0 = pending, 1 = separate, 2 = composited,
+     // 3 = preserved Dolby Vision cannot include the requested subtitle.
+diff --git a/video/out/vo_avfoundation.m b/video/out/vo_avfoundation.m
+--- a/video/out/vo_avfoundation.m
++++ b/video/out/vo_avfoundation.m
+@@ -253,6 +253,10 @@ struct priv {
+     bool timebase_paused;
+     bool playback_paused;
+     double timebase_rate;
++    // After the core told a change of speed: the frames queued before it, up
++    // to this media time, carry the old speed and a schedule made for it.
++    int64_t old_speed_frames_until_ns;
++    bool old_speed_frames_pending;
+     // Applied CMTimebase rate = timebase_rate + avf_servo_rate() drift
+     // correction.
+     double timebase_applied_rate;
+@@ -490,6 +494,7 @@ static void reset_media_timing(struct priv *p)
+     // player rate.
+     p->timebase_rate = p->timebase_rate > 0.0 ? p->timebase_rate : 1.0;
+     p->timebase_applied_rate = p->timebase_rate;
++    p->old_speed_frames_pending = false;
+     p->last_rate_update_ns = 0;
+     p->servo_integral = 0.0;
+     p->last_servo_eval_ns = 0;
+@@ -509,7 +514,14 @@ static void update_media_timebase_for_frame(struct vo *vo)
+ 
+     double rate = p->timebase_rate > 0.0 ? p->timebase_rate : 1.0;
+     bool rate_changed = false;
+-    if (p->next_timebase_rate_valid && p->next_timebase_rate != rate) {
++    // The timebase already plays the speed the core told. A frame queued
++    // before that change must not set the old one back.
++    bool old_speed_frame = p->old_speed_frames_pending &&
++        media_pts_ns <= p->old_speed_frames_until_ns;
++    if (!old_speed_frame)
++        p->old_speed_frames_pending = false;
++    if (!old_speed_frame && p->next_timebase_rate_valid &&
++        p->next_timebase_rate != rate) {
+         MP_VERBOSE(vo, "Playback rate changed from %.6f to %.6f\n",
+                    rate, p->next_timebase_rate);
+         rate = p->next_timebase_rate;
+@@ -522,6 +534,14 @@ static void update_media_timebase_for_frame(struct vo *vo)
+     bool should_anchor = !p->timebase_anchor_valid || p->timebase_paused ||
+         p->playback_paused || rate_changed;
+ 
++    // Its due time was reckoned at the old speed, so it says nothing about the
++    // timebase's error.
++    if (old_speed_frame && !should_anchor) {
++        p->last_media_pts_ns = media_pts_ns;
++        p->last_media_pts_valid = true;
++        return;
++    }
++
+     if (!should_anchor) {
+         double applied = p->timebase_applied_rate > 0.0
+             ? p->timebase_applied_rate
+@@ -583,6 +603,35 @@ static void update_media_timebase_for_frame(struct vo *vo)
+     p->last_media_pts_valid = true;
+ }
+ 
++// The core changed the speed without a refill. The frames already handed over
++// play at the new speed from now on: the timebase keeps its time and the
++// servo's trim and changes only its rate. While paused, or before the first
++// anchor, the speed is stored for the next one. last_pts is the last frame the
++// core queued before the change.
++static void set_media_timebase_speed(struct vo *vo, double speed, double last_pts)
++{
++    struct priv *p = vo->priv;
++    if (!p->timebase || !isfinite(speed) || speed <= 0.0)
++        return;
++    p->old_speed_frames_pending = media_pts_is_valid(last_pts);
++    p->old_speed_frames_until_ns = p->old_speed_frames_pending
++        ? media_pts_to_ns(last_pts)
++        : 0;
++    double old = p->timebase_rate > 0.0 ? p->timebase_rate : 1.0;
++    if (speed == old)
++        return;
++    MP_VERBOSE(vo, "Playback rate changed from %.6f to %.6f\n", old, speed);
++    p->timebase_rate = speed;
++    if (!p->timebase_anchor_valid || p->timebase_paused || p->playback_paused)
++        return;
++    double applied = p->timebase_applied_rate > 0.0
++        ? p->timebase_applied_rate
++        : old;
++    p->timebase_applied_rate = applied * speed / old;
++    CMTimebaseSetRate(p->timebase, p->timebase_applied_rate);
++    p->last_rate_update_ns = mp_time_ns();
++}
++
+ static void set_media_timebase_paused(struct vo *vo, bool paused)
+ {
+     struct priv *p = vo->priv;
+@@ -3940,6 +3989,15 @@ static int control(struct vo *vo, uint32_t request, void *data)
+         if (!p->presentation_host)
+             set_media_timebase_paused(vo, false);
+         return VO_TRUE;
++    case VOCTRL_SET_PLAYBACK_SPEED: {
++        // Host presentation follows the core's deadlines; it learns the speed
++        // from the frames.
++        if (p->presentation_host)
++            return VO_NOTIMPL;
++        struct voctrl_playback_speed *speed = data;
++        set_media_timebase_speed(vo, speed->speed, speed->last_pts);
++        return VO_TRUE;
++    }
+     case VOCTRL_REDRAW:
+         p->osd_change_id = 0;
+         p->osd_cache_valid = false;

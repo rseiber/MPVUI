@@ -1,0 +1,514 @@
+Subject: [PATCH] Play the speed in the Apple audio output
+
+The sample-buffer output plays a change of speed itself, through its
+synchronizer and the renderer's time pitch. The queued samples follow the
+change at once, so the core no longer refills audio and video from the
+playing position, and picture and sound go on. The rate changes at the
+current host time, so the synchronizer's clock does not stand still at the
+change. The filters keep tempo 1,
+and the core's audio clock counts the queue at the output's speed. Other
+outputs, speeds outside 0.25 to 4, display sync and no pitch correction
+keep the filters and the refill as before.
+
+diff --git a/audio/out/ao.h b/audio/out/ao.h
+--- a/audio/out/ao.h
++++ b/audio/out/ao.h
+@@ -36,6 +36,10 @@ enum aocontrol {
+     AOCONTROL_UPDATE_STREAM_TITLE,
+     // struct mpv_node*: native renderer eligibility and route observations.
+     AOCONTROL_GET_SPATIAL_STATUS,
++    // double*: play at this speed in the output, pitch kept. CONTROL_OK only
++    // if queued and later audio then plays at it, with the driver calling
++    // ao_output_speed_changed() where the speed takes effect.
++    AOCONTROL_SET_SPEED,
+ };
+ 
+ // If set, then the queued audio data is the last. Note that after a while, new
+@@ -100,6 +104,7 @@ bool ao_needs_drain_before_gapless(struct ao *ao);
+ int ao_control(struct ao *ao, enum aocontrol cmd, void *arg);
+ void ao_set_gain(struct ao *ao, float gain);
+ double ao_get_delay(struct ao *ao);
++bool ao_set_output_speed(struct ao *ao, double speed);
+ void ao_reset(struct ao *ao);
+ void ao_start(struct ao *ao);
+ void ao_set_paused(struct ao *ao, bool paused, bool eof);
+diff --git a/audio/out/ao_avfoundation.m b/audio/out/ao_avfoundation.m
+--- a/audio/out/ao_avfoundation.m
++++ b/audio/out/ao_avfoundation.m
+@@ -143,6 +143,9 @@ struct priv {
+     // so stop timer from repeatedly checking exceeded bound.
+     bool feed_enabled;
+     double opt_max_lookahead;
++    // Playback speed applied here with the pitch kept (AOCONTROL_SET_SPEED).
++    // Queued samples follow a change at once. Mutate only on p->queue.
++    double speed;
+ };
+ 
+ // Eligibility only: Apple still honors the user's Off/Fixed/Head Tracked choice.
+@@ -170,6 +173,9 @@ static AVAudioSpatializationFormats spatial_formats(struct priv *p)
+ #define PCM_ROUTE_RESERVE_S 2.0
+ #define PCM_RETRY_NS MP_TIME_MS_TO_NS(10)
+ #define PCM_FULL_RETRY_NS MP_TIME_MS_TO_NS(50)
++// Rates Apple's time-pitch algorithms support.
++#define PCM_SPEED_MIN (1.0 / 32)
++#define PCM_SPEED_MAX 32.0
+ // Startup lead allows seconds of preroll before playhead moves. Steady-state
+ // cap would deadlock against frozen clock.
+ #define AVP_START_LEAD_NS(p) (2 * (p)->avp_lead_ns)
+@@ -892,6 +898,21 @@ static void pcm_uninit_feeding(struct ao *ao)
+     p->feed_timer = NULL;
+ }
+ 
++// Credit the samples played since the last read, at the speed that played
++// them.
++static void pcm_add_credit(struct priv *p, int64_t now)
++{
++    int64_t elapsed = MPCLAMP(now - p->pcm_credit_time_ns, 0,
++                             p->pcm_lookahead_ns);
++    p->pcm_credit_time_ns = now;
++    // Allow 1% device-clock drift. The renderer-lead limit remains exact,
++    // while this independent guard prevents consumption at decode speed.
++    int64_t refill = llrint(elapsed * p->speed);
++    refill += refill / 100;
++    p->pcm_credit_ns = MPMIN(llrint(p->pcm_lookahead_ns * MPMAX(p->speed, 1)),
++                            p->pcm_credit_ns + refill);
++}
++
+ // All pacing state is confined to p->queue. Limit the next read as well as
+ // the already queued lead, so even one buffer cannot exceed the bound.
+ static int pcm_request_samples(struct ao *ao, int64_t media_time_ns)
+@@ -901,18 +922,14 @@ static int pcm_request_samples(struct ao *ao, int64_t media_time_ns)
+     if (!p->pcm_lookahead_ns)
+         return samples;
+ 
+-    int64_t now = mp_time_ns();
+-    int64_t elapsed = MPCLAMP(now - p->pcm_credit_time_ns, 0,
+-                             p->pcm_lookahead_ns);
+-    p->pcm_credit_time_ns = now;
+-    // Allow 1% device-clock drift. The renderer-lead limit remains exact,
+-    // while this independent guard prevents consumption at decode speed.
+-    int64_t refill = elapsed + elapsed / 100;
+-    p->pcm_credit_ns = MPMIN(p->pcm_lookahead_ns,
+-                            p->pcm_credit_ns + refill);
++    pcm_add_credit(p, mp_time_ns());
++    // The bound is real time: above speed 1 the same preroll holds more
++    // samples.
++    int64_t bound = p->speed > 1 ? llrint(p->pcm_lookahead_ns * p->speed)
++                                 : p->pcm_lookahead_ns;
+     int64_t lead = MPMAX(0, p->end_time_av - media_time_ns);
+     int64_t available = MPMIN(p->pcm_credit_ns,
+-                              MPMAX(0, p->pcm_lookahead_ns - lead));
++                              MPMAX(0, bound - lead));
+     return MPMIN(samples, available * ao->samplerate / 1000000000);
+ }
+ 
+@@ -947,7 +964,11 @@ static void feed(struct ao *ao)
+     int64_t end_time_av = MPMAX(p->end_time_av, cur_time_av);
+     int64_t time_delta = CMTimeGetNanoseconds(CMTimeMake(request_sample_count, samplerate));
+     bool eof;
+-    int real_sample_count = ao_read_data(ao, data, request_sample_count, end_time_av - cur_time_av + cur_time_mp + time_delta, &eof, false, true);
++    // The synchronizer's clock runs at p->speed: its lead lasts 1/speed as
++    // long in real time.
++    int64_t out_time = cur_time_mp +
++        llrint((end_time_av - cur_time_av + time_delta) / p->speed);
++    int real_sample_count = ao_read_data(ao, data, request_sample_count, out_time, &eof, false, true);
+     if (eof) {
+         pcm_set_feeding(ao, false);
+         ao_stop_streaming(ao);
+@@ -1023,7 +1044,7 @@ static void pcm_start(struct ao *ao)
+     void (^block)(void) = ^{
+         p->end_time_av = -1;
+         p->pcm_credit_ns = p->pcm_lookahead_ns;
+-        [p->synchronizer setRate:1];
++        [p->synchronizer setRate:p->speed];
+         pcm_set_feeding(ao, true);
+     };
+     if (dispatch_get_specific(&avfoundation_queue_key) == p)
+@@ -1045,7 +1066,7 @@ static void pcm_set_pause(struct ao *ao, bool paused)
+     struct priv *p = ao->priv;
+     void (^block)(void) = ^{
+         pcm_set_feeding(ao, !paused);
+-        [p->synchronizer setRate:paused ? 0 : 1];
++        [p->synchronizer setRate:paused ? 0 : p->speed];
+     };
+     if (dispatch_get_specific(&avfoundation_queue_key) == p)
+         block();
+@@ -1145,10 +1166,44 @@ static bool set_pause(struct ao *ao, bool paused)
+     return true;
+ }
+ 
++// On p->queue: the synchronizer plays the queued samples at the new speed
++// from now on, so the core's clock is rescaled here as well.
++static void pcm_set_speed(struct ao *ao, double speed)
++{
++    struct priv *p = ao->priv;
++    if (speed != p->speed) {
++        if (p->feed_enabled && p->pcm_lookahead_ns)
++            pcm_add_credit(p, mp_time_ns());
++        p->speed = speed;
++        if ([p->synchronizer rate] != 0) {
++            // Given the host time, the clock goes on at the new rate at once;
++            // after a plain setRate it stood still for a moment.
++            CMTime host = CMClockGetTime(CMClockGetHostTimeClock());
++            [p->synchronizer setRate:speed time:[p->synchronizer currentTime]
++                          atHostTime:host];
++        }
++    }
++    ao_output_speed_changed(ao, speed);
++}
++
+ static int control(struct ao *ao, enum aocontrol cmd, void *arg)
+ {
+     struct priv *p = ao->priv;
+ 
++    if (cmd == AOCONTROL_SET_SPEED) {
++        double speed = *(double *)arg;
++        if (p->spdif || !(speed >= PCM_SPEED_MIN && speed <= PCM_SPEED_MAX))
++            return CONTROL_FALSE;
++        void (^speed_block)(void) = ^{
++            pcm_set_speed(ao, speed);
++        };
++        if (dispatch_get_specific(&avfoundation_queue_key) == p)
++            speed_block();
++        else
++            dispatch_sync(p->queue, speed_block);
++        return CONTROL_OK;
++    }
++
+     if (cmd == AOCONTROL_GET_SPATIAL_STATUS) {
+         struct mpv_node *node = arg;
+         node_init(node, MPV_FORMAT_NODE_MAP, NULL);
+@@ -1450,6 +1505,8 @@ static int init(struct ao *ao)
+     }
+     if (@available(tvOS 15.0, iOS 15.0, macOS 12.0, *))
+         p->renderer.allowedAudioSpatializationFormats = spatial_formats(p);
++    // Keeps the pitch at any speed, as the PCM filters' scaletempo2 does.
++    p->renderer.audioTimePitchAlgorithm = AVAudioTimePitchAlgorithmSpectral;
+ 
+     if ((p->synchronizer = [[AVSampleBufferRenderSynchronizer alloc] init]) == nil) {
+         MP_FATAL(ao, "failed to create rendering synchronizer\n");
+@@ -1591,6 +1648,7 @@ const struct ao_driver audio_out_avfoundation = {
+         .opt_manage_session = true,
+         .opt_compressed_lead = 8,
+         .opt_max_lookahead = PCM_DEFAULT_LOOKAHEAD,
++        .speed = 1,
+     },
+     .options = (const struct m_option[]) {
+         {"max-lookahead", OPT_DOUBLE(opt_max_lookahead), M_RANGE(0, 10)},
+diff --git a/audio/out/buffer.c b/audio/out/buffer.c
+--- a/audio/out/buffer.c
++++ b/audio/out/buffer.c
+@@ -71,6 +71,10 @@ struct buffer_state {
+     int64_t end_time_ns;        // absolute output time of last played sample
+     int64_t paused_delay_ns;    // remaining device delay of a paused pull AO
+ 
++    // Speed the driver applies itself (AOCONTROL_SET_SPEED), 1 otherwise. A
++    // queued sample then lasts 1/output_speed of its length in real time.
++    double output_speed;
++
+     // "Push" AOs only (AOs with driver->write).
+     bool recover_pause;         // non-hw_paused: needs to recover delay
+     struct mp_pcm_state prepause_state;
+@@ -367,7 +371,9 @@ double ao_get_delay(struct ao *ao)
+         get_dev_state(ao, &state);
+         driver_delay = state.delay;
+     } else if (ao->device_clock) {
+-        driver_delay = MP_TIME_NS_TO_S(device_clock_delay(p, mp_time_ns()));
++        // The device clock counts samples; they play at the output's speed.
++        driver_delay = MP_TIME_NS_TO_S(device_clock_delay(p, mp_time_ns())) /
++                       p->output_speed;
+     } else {
+         int64_t delay = p->paused && p->hw_paused
+             ? p->paused_delay_ns : p->end_time_ns - mp_time_ns();
+@@ -377,9 +383,53 @@ double ao_get_delay(struct ao *ao)
+     int64_t pending = mp_async_queue_get_samples(p->queue);
+     if (p->pending)
+         pending += mp_aframe_get_size(p->pending);
++    double speed = p->output_speed;
++
++    mp_mutex_unlock(&p->lock);
++    return driver_delay + pending / (double)ao->samplerate / speed;
++}
++
++// Ask a pull AO to play at this speed itself, keeping the pitch. Returns false
++// if it does not; the caller then stretches the audio before the AO as usual.
++bool ao_set_output_speed(struct ao *ao, double speed)
++{
++    struct buffer_state *p = ao->buffer_state;
++
++    mp_mutex_lock(&p->lock);
++    bool same = speed == p->output_speed;
++    mp_mutex_unlock(&p->lock);
+ 
++    if (same)
++        return true;
++    if (ao->driver->write || !ao->driver->control)
++        return false;
++    // Never under the buffer lock: the driver serializes this with its reads.
++    return ao->driver->control(ao, AOCONTROL_SET_SPEED, &speed) == CONTROL_OK;
++}
++
++// The samples already queued play at the new speed from now on. Their
++// remaining real duration changes with it; the sample count does not.
++void ao_output_speed_changed(struct ao *ao, double speed)
++{
++    struct buffer_state *p = ao->buffer_state;
++
++    mp_mutex_lock(&p->lock);
++    double old = p->output_speed;
++    if (speed > 0 && speed != old) {
++        int64_t now = mp_time_ns();
++        if (ao->device_clock) {
++            p->device_delay_ns = device_clock_delay(p, now);
++            p->device_clock_time_ns = now;
++            if (p->device_clock_rate > 0)
++                p->device_clock_rate = speed;
++        } else {
++            if (p->end_time_ns > now)
++                p->end_time_ns = now + llrint((p->end_time_ns - now) * old / speed);
++            p->paused_delay_ns = llrint(p->paused_delay_ns * old / speed);
++        }
++        p->output_speed = speed;
++    }
+     mp_mutex_unlock(&p->lock);
+-    return driver_delay + pending / (double)ao->samplerate;
+ }
+ 
+ // Fully stop playback; clear buffers, including queue.
+@@ -635,6 +685,7 @@ void ao_uninit(struct ao *ao)
+ void init_buffer_pre(struct ao *ao)
+ {
+     ao->buffer_state = talloc_zero(ao, struct buffer_state);
++    ao->buffer_state->output_speed = 1.0;
+ }
+ 
+ bool init_buffer_post(struct ao *ao)
+diff --git a/audio/out/internal.h b/audio/out/internal.h
+--- a/audio/out/internal.h
++++ b/audio/out/internal.h
+@@ -238,4 +238,8 @@ int ao_read_data_converted(struct ao *ao, struct ao_convert_fmt *fmt,
+ 
+ void ao_stop_streaming(struct ao *ao);
+ 
++// Pull AO applying AOCONTROL_SET_SPEED: call on the thread that serializes
++// ao_read_data(), right where the new speed takes effect.
++void ao_output_speed_changed(struct ao *ao, double speed);
++
+ #endif
+diff --git a/player/audio.c b/player/audio.c
+--- a/player/audio.c
++++ b/player/audio.c
+@@ -48,15 +48,23 @@ enum {
+ 
+ static void ao_process(struct mp_filter *f);
+ 
+-static bool audio_processing_needs_pcm(struct MPContext *mpctx)
++// Speeds the Apple output plays itself with the pitch kept, as the filters'
++// scaletempo2 does by default. Outside them the filters stretch the audio.
++#define OUTPUT_SPEED_MIN 0.25
++#define OUTPUT_SPEED_MAX 4.0
++
++// Processing a compressed output cannot do. A speed the output applies itself
++// needs none.
++static bool audio_processing_needs_pcm(struct MPContext *mpctx,
++                                       double output_speed)
+ {
+     struct MPOpts *opts = mpctx->opts;
+-    return opts->playback_speed != 1 || opts->playback_pitch != 1 ||
++    return opts->playback_speed != output_speed || opts->playback_pitch != 1 ||
+            (opts->af_settings && opts->af_settings[0].name) ||
+            opts->softvol_volume > 100 || audio_get_gain(mpctx) > 1;
+ }
+ 
+-static bool native_audio_processing_requested(struct MPContext *mpctx)
++static bool native_output_requested(struct MPContext *mpctx)
+ {
+     struct ao_opts *opts = mpctx->opts->ao_opts;
+     struct m_obj_settings *drivers = opts ? opts->audio_driver_list : NULL;
+@@ -64,18 +72,83 @@ static bool native_audio_processing_requested(struct MPContext *mpctx)
+     // but do not infer the selected output for automatic or mixed driver lists.
+     return drivers && drivers[0].name &&
+            strcmp(drivers[0].name, "avfoundation") == 0 &&
+-           (!drivers[1].name || (!drivers[1].name[0] && !drivers[2].name)) &&
+-           audio_processing_needs_pcm(mpctx);
++           (!drivers[1].name || (!drivers[1].name[0] && !drivers[2].name));
+ }
+ 
+-static bool native_compressed_needs_pcm(struct MPContext *mpctx)
++static bool ao_is_native(struct ao *ao)
++{
++    return strcmp(ao_get_name(ao), "avfoundation") == 0;
++}
++
++static bool ao_is_compressed(struct ao *ao)
+ {
+-    if (!mpctx->ao || strcmp(ao_get_name(mpctx->ao), "avfoundation") != 0)
+-        return false;
+     int rate, format;
+     struct mp_chmap channels;
+-    ao_get_format(mpctx->ao, &rate, &format, &channels);
+-    return af_fmt_is_spdif(format) && audio_processing_needs_pcm(mpctx);
++    ao_get_format(ao, &rate, &format, &channels);
++    return af_fmt_is_spdif(format);
++}
++
++// The speed a native output of this kind plays itself, or 1.
++static double native_output_speed(struct MPContext *mpctx, bool compressed)
++{
++    struct MPOpts *opts = mpctx->opts;
++    double speed = opts->playback_speed;
++    if (compressed || speed == 1 || !opts->pitch_correction ||
++        speed < OUTPUT_SPEED_MIN || speed > OUTPUT_SPEED_MAX ||
++        VS_IS_DISP(opts->vo->video_sync))
++        return 1.0;
++    return speed;
++}
++
++// The speed the audio output should apply itself, or 1 when the filters
++// stretch the audio. Queued audio then follows a change at once.
++static double output_speed_wanted(struct MPContext *mpctx)
++{
++    if (mpctx->ao) {
++        return ao_is_native(mpctx->ao)
++            ? native_output_speed(mpctx, ao_is_compressed(mpctx->ao)) : 1.0;
++    }
++    return native_output_requested(mpctx)
++        ? native_output_speed(mpctx, false) : 1.0;
++}
++
++// Tell the audio output its speed, and keep what it took.
++static void apply_output_speed(struct MPContext *mpctx)
++{
++    double speed = output_speed_wanted(mpctx);
++    if (mpctx->ao && !ao_set_output_speed(mpctx->ao, speed)) {
++        speed = 1.0;
++        ao_set_output_speed(mpctx->ao, speed);
++    }
++    mpctx->audio_output_speed = speed;
++}
++
++// Whether the audio output takes a change of the speed option by itself. The
++// filters' share of the speed stays, so the queued audio needs no refill.
++// Call before update_playback_speed().
++bool audio_output_takes_speed_change(struct MPContext *mpctx)
++{
++    if (!mpctx->ao || !mpctx->ao_chain || mpctx->speed_factor_a <= 0)
++        return false;
++    double before = mpctx->audio_speed / mpctx->speed_factor_a /
++                    mpctx->audio_output_speed;
++    double after = mpctx->opts->playback_speed / output_speed_wanted(mpctx);
++    return fabs(before - after) <= 1e-6 * after;
++}
++
++static bool native_audio_processing_requested(struct MPContext *mpctx)
++{
++    // Passthrough is decided here, before a compressed output exists.
++    return native_output_requested(mpctx) &&
++           audio_processing_needs_pcm(mpctx, native_output_speed(mpctx, true));
++}
++
++static bool native_compressed_needs_pcm(struct MPContext *mpctx)
++{
++    if (!mpctx->ao || !ao_is_native(mpctx->ao))
++        return false;
++    return ao_is_compressed(mpctx->ao) &&
++           audio_processing_needs_pcm(mpctx, mpctx->audio_output_speed);
+ }
+ 
+ static void update_speed_filters(struct MPContext *mpctx)
+@@ -84,13 +157,16 @@ static void update_speed_filters(struct MPContext *mpctx)
+     if (!ao_c)
+         return;
+ 
++    apply_output_speed(mpctx);
++
+     if (native_compressed_needs_pcm(mpctx)) {
+         ao_request_pcm_fallback(mpctx->ao);
+         return;
+     }
+ 
+     double pitch = mpctx->opts->playback_pitch;
+-    double speed = mpctx->opts->playback_speed;
++    // The output plays its share of the speed; the filters keep the rest.
++    double speed = mpctx->opts->playback_speed / mpctx->audio_output_speed;
+     double resample = mpctx->speed_factor_a;
+     double drop = 1.0;
+ 
+@@ -487,6 +563,8 @@ static int reinit_audio_filters_and_output(struct MPContext *mpctx)
+                              mpctx, mpctx->encode_lavc_ctx, out_rate,
+                              out_format, out_channels);
+ 
++    apply_output_speed(mpctx);
++
+     if (native_compressed_needs_pcm(mpctx)) {
+         MP_VERBOSE(mpctx, "native Dolby processing requires decoded PCM\n");
+         ao_uninit(mpctx->ao);
+@@ -549,6 +627,8 @@ static int reinit_audio_filters_and_output(struct MPContext *mpctx)
+     ao_chain_set_ao(ao_c, mpctx->ao);
+ 
+     audio_update_volume(mpctx);
++    // The filters take the share of the speed this output does not.
++    update_speed_filters(mpctx);
+ 
+     // Almost nonsensical hack to deal with certain format change scenarios.
+     if (mpctx->audio_status == STATUS_PLAYING)
+@@ -788,7 +868,9 @@ static void ao_process(struct mp_filter *f)
+         }
+ 
+         mpctx->shown_aframes += samples;
+-        double real_samplerate = mp_aframe_get_rate(af) / mpctx->audio_speed;
++        // These samples carry only the filters' share of the speed.
++        double real_samplerate = mp_aframe_get_rate(af) *
++                                 mpctx->audio_output_speed / mpctx->audio_speed;
+         if (mpctx->video_status != STATUS_EOF)
+             mpctx->delay += samples / real_samplerate;
+         ao_c->last_out_pts = mp_aframe_end_pts(af);
+diff --git a/player/command.c b/player/command.c
+--- a/player/command.c
++++ b/player/command.c
+@@ -8271,9 +8271,12 @@ void mp_option_run_callback(struct MPContext *mpctx, struct mp_option_callback *
+         // Queued audio and video still use the old rate. Refill both from the
+         // current position before interpreting their delays with the new rate.
+         // Refresh seeks preserve pause state and queued/in-progress user seeks.
++        // An audio output that plays the speed itself needs none: its queue
++        // follows the change at once, and every queued frame keeps its rate.
+         if (opt_ptr == &opts->playback_speed && mpctx->playback_initialized &&
+             mpctx->demuxer && mpctx->demuxer->seekable &&
+-            mpctx->audio_speed != opts->playback_speed * mpctx->speed_factor_a)
++            mpctx->audio_speed != opts->playback_speed * mpctx->speed_factor_a &&
++            !audio_output_takes_speed_change(mpctx))
+         {
+             issue_refresh_seek(mpctx, MPSEEK_EXACT);
+         }
+diff --git a/player/core.h b/player/core.h
+--- a/player/core.h
++++ b/player/core.h
+@@ -343,6 +343,9 @@ typedef struct MPContext {
+     // Redundant values set from opts->playback_speed and speed_factor_*.
+     // update_playback_speed() updates them from the other fields.
+     double audio_speed, video_speed;
++    // Share of opts->playback_speed the audio output plays itself, or 1. The
++    // audio filters then apply audio_speed / audio_output_speed.
++    double audio_output_speed;
+     bool display_sync_active;
+     int display_sync_drift_dir;
+     // Timing error (in seconds) due to rounding on vsync boundaries
+@@ -504,6 +507,7 @@ void fill_audio_out_buffers(struct MPContext *mpctx);
+ double written_audio_pts(struct MPContext *mpctx);
+ void clear_audio_output_buffers(struct MPContext *mpctx);
+ void update_playback_speed(struct MPContext *mpctx);
++bool audio_output_takes_speed_change(struct MPContext *mpctx);
+ void uninit_audio_out(struct MPContext *mpctx);
+ void uninit_audio_chain(struct MPContext *mpctx);
+ void reinit_audio_chain_src(struct MPContext *mpctx, struct track *track);
+diff --git a/player/loadfile.c b/player/loadfile.c
+--- a/player/loadfile.c
++++ b/player/loadfile.c
+@@ -1661,6 +1661,7 @@ static void play_current_file(struct MPContext *mpctx)
+     mpctx->max_frames = -1;
+     mpctx->video_speed = mpctx->audio_speed = opts->playback_speed;
+     mpctx->speed_factor_a = mpctx->speed_factor_v = 1.0;
++    mpctx->audio_output_speed = 1.0;
+     mpctx->display_sync_error = 0.0;
+     mpctx->display_sync_active = false;
+     // let get_current_time() show 0 as start time (before playback_pts is set)

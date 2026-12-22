@@ -57,7 +57,7 @@ struct NativePatchRegistrationTests {
         #expect(androidPatches.subtracting(applePatches).allSatisfy { $0.hasPrefix("Build/Android/") })
     }
 
-    @Test(arguments: ["mpv", "ffmpeg", "libplacebo"])
+    @Test(arguments: ["mpv", "ffmpeg", "libass", "libplacebo"])
     func `changed patch bytes are rejected before building`(source: String) throws {
         let lock = try lock()
         let fixture = try copiedPatchTree()
@@ -80,7 +80,7 @@ struct NativePatchRegistrationTests {
         }
     }
 
-    @Test(arguments: ["mpv", "ffmpeg", "Android"])
+    @Test(arguments: ["mpv", "ffmpeg", "libass", "Android"])
     func `unregistered patches are rejected rather than silently omitted`(source: String) throws {
         let lock = try lock()
         let fixture = try copiedPatchTree()

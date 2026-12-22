@@ -55,10 +55,11 @@ struct BuildGraph {
         let core = codeRoot
         var result: [String: String] = [:]
         let recipeFiles: Set<String> = ["Model.swift", "Recipes/NativeRecipe.swift", "Recipes/FFmpegFlags.swift"]
+        let ownRecipe = component == "ffmpeg" ? nil : component == "mpv" ? "Recipes/MPVRecipe.swift" : "Recipes/LibraryRecipe.swift"
 
         for file in try files(core) where file.pathExtension == "swift" {
             let relative = String(file.path.dropFirst(core.path.count + 1))
-            guard recipeFiles.contains(relative) || (component == "mpv" && relative == "Recipes/MPVRecipe.swift") else { continue }
+            guard recipeFiles.contains(relative) || relative == ownRecipe else { continue }
 
             result[relative] = try digest(file)
         }
@@ -120,7 +121,7 @@ struct BuildGraph {
         var built = false
 
         func validate(_ prefix: URL) throws {
-            for library in id == "mpv" ? ["mpv"] : FFmpegRecipe.libraries {
+            for library in try id == "mpv" ? ["mpv"] : id == "ffmpeg" ? FFmpegRecipe.libraries : [LibraryRecipe.archive(id)] {
                 let binary = prefix.appendingPathComponent("lib/lib\(library).a")
                 _ = try MachO.validate(binary, slice: slice, arch: arch)
 
@@ -160,10 +161,10 @@ struct BuildGraph {
                 version: native.source(id).version
             )
 
-            if id == "ffmpeg" {
-                try FFmpegRecipe.build(context)
-            } else {
-                try MPVRecipe.build(context)
+            switch id {
+            case "ffmpeg": try FFmpegRecipe.build(context)
+            case "mpv": try MPVRecipe.build(context)
+            default: try LibraryRecipe.build(context)
             }
 
             try validate(prefix)
@@ -219,7 +220,7 @@ struct BuildGraph {
             }
         }
 
-        let sources = try Dictionary(uniqueKeysWithValues: native.sources(for: .apple).map { try ($0.id, inputs.prepare($0)) })
+        let sources = try Dictionary(uniqueKeysWithValues: native.appleSources.map { try ($0.id, inputs.prepare($0)) })
         let width = max(1, min(workers, jobs, targets.count))
         let perWorker = max(1, jobs / width)
         let results = WorkerResults()
@@ -234,9 +235,26 @@ struct BuildGraph {
 
                 do {
                     var dependencies = target.dependencies
+                    var products: [ThinProduct] = []
 
-                    let ffDependencies = dependencies
-                        .filter { entry in native.apple.dependencies.first(where: { $0.id == entry.key })!.consumers.contains("ffmpeg") }
+                    for library in native.apple.libraries {
+                        let product = try component(
+                            library.id,
+                            source: sources[library.id]!,
+                            slice: target.slice,
+                            arch: target.arch,
+                            dependencies: dependencies,
+                            tools: tools,
+                            jobs: perWorker,
+                            fresh: fresh
+                        )
+                        dependencies[library.id] = try store.path(product.directory)
+                        products.append(product)
+                    }
+
+                    let ffDependencies = dependencies.filter { entry in
+                        native.apple.dependencies.first(where: { $0.id == entry.key })?.consumers.contains("ffmpeg") ?? true
+                    }
 
                     let ff = try component(
                         "ffmpeg",
@@ -260,7 +278,7 @@ struct BuildGraph {
                         jobs: perWorker,
                         fresh: fresh
                     )
-                    results.append([ff, mpv])
+                    results.append(products + [ff, mpv])
                 } catch { results.fail(error) }
             }
         }

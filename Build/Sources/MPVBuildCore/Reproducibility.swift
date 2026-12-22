@@ -67,7 +67,7 @@ struct Reproducibility {
         try graph.inputs.preflight(graph.native, slices: slices)
 
         // Populate immutable inputs once; fresh audits retain downloads but never reuse compiled products.
-        for source in graph.native.sources(for: .apple) {
+        for source in graph.native.appleSources {
             _ = try graph.inputs.prepare(source)
         }
 

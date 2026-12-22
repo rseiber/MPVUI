@@ -2,13 +2,27 @@
 #import <Foundation/Foundation.h>
 #include <assert.h>
 #include <math.h>
+#include <pthread.h>
 
 #define MP_TIME_MS_TO_NS(x) ((int64_t)(x) * 1000000LL)
+#define MP_TIME_S_TO_NS(x) ((int64_t)(x) * 1000000000LL)
 #define MPMAX(a, b) ((a) > (b) ? (a) : (b))
 #define MPMIN(a, b) ((a) < (b) ? (a) : (b))
 #define MPCLAMP(x, low, high) MPMIN(MPMAX(x, low), high)
-#define MP_VERBOSE(...) ((void)0)
+static char last_log[256];
+#define MP_VERBOSE(object, ...) ((void)snprintf(last_log, sizeof(last_log), __VA_ARGS__))
 #define MP_FATAL(...) ((void)0)
+#define mp_assert assert
+#define mp_mutex_lock pthread_mutex_lock
+#define mp_mutex_trylock pthread_mutex_trylock
+#define mp_mutex_unlock pthread_mutex_unlock
+#define mp_cond_broadcast pthread_cond_broadcast
+typedef pthread_mutex_t mp_mutex;
+typedef pthread_cond_t mp_cond;
+typedef pthread_t mp_thread;
+struct mp_pcm_state {
+    double delay;
+};
 
 // Exercise the production mobile and desktop branches on the host. Only the
 // platform clock, renderer readiness, timer delivery, and source are simulated.
@@ -36,9 +50,13 @@ static int64_t mp_time_ns(void) { return now; }
 
 @interface TestPCMSynchronizer : NSObject
 @property CMTime observedTime;
+@property CMTimebaseRef timebase;
 @property(nonatomic) float rate;
+@property int hostTimedRates;
 - (CMTime)currentTime;
 @end
+// How long the synchronizer takes to accept a rate.
+static int64_t rate_call_ns;
 @implementation TestPCMSynchronizer
 - (CMTime)currentTime {
     assert(dispatch_get_specific(&avfoundation_queue_key));
@@ -47,6 +65,15 @@ static int64_t mp_time_ns(void) { return now; }
 - (void)setRate:(float)rate {
     assert(dispatch_get_specific(&avfoundation_queue_key));
     _rate = rate;
+}
+- (void)setRate:(float)rate time:(CMTime)time atHostTime:(CMTime)hostTime {
+    assert(dispatch_get_specific(&avfoundation_queue_key));
+    // The time is the synchronizer's own at the host time given.
+    CMTime expected = CMSyncConvertTime(hostTime, CMClockGetHostTimeClock(), self.timebase);
+    assert(CMTIME_IS_NUMERIC(hostTime) && CMTIME_COMPARE_INLINE(time, ==, expected));
+    _rate = rate;
+    self.hostTimedRates++;
+    now += rate_call_ns;
 }
 @end
 
@@ -144,29 +171,45 @@ struct priv {
     dispatch_source_t feed_timer;
     bool feed_enabled;
     double opt_max_lookahead;
+    double speed;
+};
+struct test_driver {
+    void *write;
 };
 struct ao {
     struct priv *priv;
+    struct buffer_state *buffer_state;
+    const struct test_driver *driver;
+    void (*wakeup_cb)(void *);
+    void *wakeup_ctx;
+    bool device_clock;
     int samplerate, sstride;
     double def_buffer;
     int reads, stops, reloads;
     int available;
     bool eof;
-    int64_t read_samples, deadline;
+    int64_t read_samples;
 };
-static int ao_read_data(struct ao *ao, void **data, int count, int64_t deadline, bool *eof, bool pad, bool blocking) {
-    assert(!pad && blocking && count > 0);
+static void wake_core(void *context) { (void)context; }
+// The source in place of the player's sound; the clock kept with it is the
+// engine's.
+static int read_buffer(struct ao *ao, void **data, int count, bool *eof, bool pad) {
+    assert(!pad && count > 0);
     int actual = MPMIN(count, ao->available);
     memset(data[0], 0, actual * ao->sstride);
     ao->available -= actual;
     *eof = ao->eof && !ao->available;
     ao->reads++;
     ao->read_samples += actual;
-    ao->deadline = deadline;
     return actual;
 }
+#include "clock.h"
+#include "read.h"
 static void ao_stop_streaming(struct ao *ao) { ao->stops++; }
 static void ao_request_reload(struct ao *ao) { ao->reloads++; }
+static int speed_changes;
+#define ao_output_speed_changed(ao, ...)                                                                                                   \
+    (assert(dispatch_get_specific(&avfoundation_queue_key) == (ao)->priv), speed_changes++, ao_output_speed_changed(ao, __VA_ARGS__))
 
 #define dispatch_source_create test_timer_create
 #define dispatch_source_set_event_handler test_timer_handler
@@ -184,14 +227,28 @@ static void ao_request_reload(struct ao *ao) { ao->reloads++; }
 
 static void setup(struct ao *ao, struct priv *p, double lookahead, double latency, int samplerate) {
     now = MP_TIME_MS_TO_NS(10000);
-    *p = (struct priv){.opt_max_lookahead = lookahead};
-    *ao = (struct ao){.priv = p, .samplerate = samplerate, .sstride = 8, .def_buffer = 0.2, .available = INT_MAX};
+    *p = (struct priv){.opt_max_lookahead = lookahead, .speed = 1};
+    static const struct test_driver driver;
+    static struct buffer_state buffer;
+    buffer =
+        (struct buffer_state){.lock = PTHREAD_MUTEX_INITIALIZER, .wakeup = PTHREAD_COND_INITIALIZER, .playing = true, .output_speed = 1};
+    *ao = (struct ao){.priv = p,
+                      .buffer_state = &buffer,
+                      .driver = &driver,
+                      .wakeup_cb = wake_core,
+                      .samplerate = samplerate,
+                      .sstride = 8,
+                      .def_buffer = 0.2,
+                      .available = INT_MAX};
     TestPCMSession.sharedInstance.outputLatency = latency;
     p->queue = dispatch_queue_create("pcm-regression", DISPATCH_QUEUE_SERIAL);
     dispatch_queue_set_specific(p->queue, &avfoundation_queue_key, p, NULL);
     p->renderer = [TestPCMRenderer new];
     p->synchronizer = [TestPCMSynchronizer new];
     p->synchronizer.observedTime = kCMTimeZero;
+    CMTimebaseRef timebase = NULL;
+    assert(CMTimebaseCreateWithSourceClock(NULL, CMClockGetHostTimeClock(), &timebase) == noErr);
+    p->synchronizer.timebase = timebase;
     AudioStreamBasicDescription asbd = {
         .mSampleRate = samplerate,
         .mFormatID = kAudioFormatLinearPCM,
@@ -215,6 +272,7 @@ static void teardown(struct ao *ao) {
     pcm_uninit_feeding(ao);
     assert(!p->feed_timer && !p->feed_enabled && p->renderer.requests == requests);
     [p->renderer release];
+    CFRelease(p->synchronizer.timebase);
     [p->synchronizer release];
     CFRelease(p->format_description);
     dispatch_release(p->queue);
@@ -399,6 +457,116 @@ static void test_invalid_clock_and_remaining_capacity(void) {
     teardown(&a);
 }
 
+static void set_speed(struct ao *ao, double speed) {
+    struct priv *p = ao->priv;
+    dispatch_sync(p->queue, ^{
+      pcm_set_speed(ao, speed);
+    });
+}
+
+static void test_output_speed(void) {
+    __block struct ao a;
+    struct priv p;
+    setup(&a, &p, 2, 2, 48000);
+    pcm_start(&a);
+    pump(&a);
+    int64_t lookahead = p.pcm_lookahead_ns, media = 0;
+    assert(lookahead > 0 && p.synchronizer.rate == 1);
+    speed_changes = 0;
+    // The synchronizer's clock has moved on since it was last read.
+    CMTimebaseSetRateAndAnchorTime(p.synchronizer.timebase, 1, CMTimeMake(40, 1000), CMClockGetTime(CMClockGetHostTimeClock()));
+    set_speed(&a, 1.5);
+    // The clock goes on from where it is, at the new rate from now.
+    assert(p.synchronizer.rate == 1.5f && p.synchronizer.hostTimedRates == 1 && speed_changes == 1 && a.buffer_state->output_speed == 1.5);
+    // The renderer clock now runs 75 ms per 50 ms of host time. The queued
+    // lead never shrinks, so reads keep up and the renderer cannot starve; it
+    // grows to the real-time preroll at this speed and no further. Each read
+    // tells the core the host time its last sample plays.
+    int64_t lowest = INT64_MAX;
+    for (int i = 0; i < 6000; i++) {
+        media += MP_TIME_MS_TO_NS(75);
+        int reads = a.reads;
+        tick(&a, PCM_FULL_RETRY_NS, CMTimeMake(media, 1000000000));
+        int64_t lead = p.end_time_av - media;
+        lowest = MPMIN(lowest, lead);
+        assert(lead <= llrint(lookahead * 1.5) + 1000);
+        if (a.reads > reads)
+            assert(llabs(a.buffer_state->end_time_ns - (now + llrint((p.end_time_av - media) / 1.5))) <= 1);
+    }
+    assert(lowest >= lookahead - MP_TIME_MS_TO_NS(75));
+    assert(p.end_time_av - media >= llrint(lookahead * 1.5) - MP_TIME_MS_TO_NS(76));
+    // A pause keeps the speed for the resume, and a change while paused
+    // waits for it.
+    pcm_set_pause(&a, true);
+    set_speed(&a, 1.25);
+    assert(p.synchronizer.rate == 0 && speed_changes == 2 && a.buffer_state->output_speed == 1.25);
+    pcm_set_pause(&a, false);
+    pump(&a);
+    assert(p.synchronizer.rate == 1.25f);
+    // Back at speed 1, the larger lead plays out before reads resume.
+    int64_t samples = a.read_samples;
+    set_speed(&a, 1);
+    assert(p.synchronizer.rate == 1 && speed_changes == 3);
+    for (int i = 0; i < 10; i++) {
+        media += MP_TIME_MS_TO_NS(50);
+        tick(&a, PCM_FULL_RETRY_NS, CMTimeMake(media, 1000000000));
+    }
+    assert(a.read_samples == samples);
+    for (int i = 0; i < 400; i++) {
+        media += MP_TIME_MS_TO_NS(50);
+        tick(&a, PCM_FULL_RETRY_NS, CMTimeMake(media, 1000000000));
+    }
+    assert(p.end_time_av - media <= lookahead + 1000);
+    assert(p.end_time_av - media >= lookahead - MP_TIME_MS_TO_NS(50));
+    teardown(&a);
+}
+
+// The synchronizer goes on at the new rate from the host time given, and the
+// call returns later. What the engine reckons is right from that host time.
+static void test_speed_change_instant(void) {
+    const double speeds[][2] = {{1, 0.5}, {1.5, 0.5}, {0.5, 1}, {1, 1.5}};
+    for (int i = 0; i < 4; i++) {
+        double from = speeds[i][0], to = speeds[i][1];
+        __block struct ao a;
+        struct priv p;
+        setup(&a, &p, 2, 0, 48000);
+        set_speed(&a, from);
+        pcm_start(&a);
+        pump(&a);
+        int64_t queued = p.end_time_av, first = now;
+        assert(llabs(a.buffer_state->end_time_ns - (first + llrint(queued / from))) <= 1);
+        rate_call_ns = MP_TIME_MS_TO_NS(80);
+        set_speed(&a, to);
+        rate_call_ns = 0;
+        assert(now == first + MP_TIME_MS_TO_NS(80));
+        // Two seconds queued at speed 1 end four seconds after the change to
+        // half speed.
+        assert(llabs(a.buffer_state->end_time_ns - (first + llrint(queued / to))) <= 1);
+        teardown(&a);
+    }
+}
+
+// The change says how long the rate call took, and the first read after it
+// how far the renderer's clock was from the engine's: here it ran 3 % slow.
+static void test_first_read_after_speed_change(void) {
+    __block struct ao a;
+    struct priv p;
+    setup(&a, &p, 2, 0, 48000);
+    pcm_start(&a);
+    pump(&a);
+    rate_call_ns = MP_TIME_MS_TO_NS(80);
+    set_speed(&a, 0.5);
+    rate_call_ns = 0;
+    assert(strstr(last_log, "rate call took 80.0 ms"));
+    tick(&a, MP_TIME_MS_TO_NS(920), CMTimeMake(485, 1000));
+    assert(strstr(last_log, "moved the sound clock by -15.0 ms"));
+    // Only the first one, and none after a seek.
+    *last_log = 0;
+    tick(&a, MP_TIME_MS_TO_NS(1000), CMTimeMake(985, 1000));
+    assert(!*last_log);
+    teardown(&a);
+}
+
 int main(void) {
     @autoreleasepool {
         test_route_budget();
@@ -408,7 +576,10 @@ int main(void) {
         test_short_reads_and_eof();
         test_pause_seek_and_teardown();
         test_invalid_clock_and_remaining_capacity();
+        test_output_speed();
+        test_speed_change_instant();
+        test_first_read_after_speed_change();
     }
-    printf("PCM feeder: 7 production checks passed (%s)\n", TEST_MOBILE ? "iOS/tvOS" : "macOS");
+    printf("PCM feeder: 10 production checks passed (%s)\n", TEST_MOBILE ? "iOS/tvOS" : "macOS");
     return 0;
 }

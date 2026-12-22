@@ -2,6 +2,7 @@
 #import <Foundation/Foundation.h>
 #include <assert.h>
 #include <math.h>
+#include <pthread.h>
 #include <stdatomic.h>
 #include "audio/out/ao_avfoundation_iec.h"
 
@@ -12,6 +13,16 @@
 #define MP_WARN(...) ((void)0)
 #define MP_VERBOSE(...) ((void)0)
 #define MP_ERR(...) ((void)0)
+#define mp_mutex_lock pthread_mutex_lock
+#define mp_mutex_unlock pthread_mutex_unlock
+typedef pthread_mutex_t mp_mutex;
+typedef pthread_cond_t mp_cond;
+typedef pthread_t mp_thread;
+struct mp_pcm_state {
+    double delay;
+};
+static int64_t now;
+static int64_t mp_time_ns(void) { return now; }
 
 // Only platform observations and AO event delivery are simulated. policy.h
 // contains the current patched production functions, extracted by run.py.
@@ -21,6 +32,7 @@
 @property CMTimebaseRef timebase;
 @property CMTime observedTime;
 @property int seeks;
+@property BOOL canPlaySlowForward;
 - (CMTime)currentTime;
 - (void)seekToTime:(CMTime)time completionHandler:(void (^)(BOOL))completion;
 @end
@@ -45,8 +57,18 @@
 @property BOOL muted;
 @property(retain) NSError *error;
 @property AVPlayerTimeControlStatus timeControlStatus;
+@property int hostTimedRates;
 @end
+// How long the player takes to accept a rate at a host time.
+static int64_t rate_call_ns;
 @implementation TestPlayer
+- (void)setRate:(float)rate time:(CMTime)itemTime atHostTime:(CMTime)hostClockTime {
+    (void)itemTime;
+    (void)hostClockTime;
+    self.rate = rate;
+    self.hostTimedRates++;
+    now += rate_call_ns;
+}
 - (void)dealloc {
     [_error release];
     [super dealloc];
@@ -65,20 +87,24 @@ struct priv {
     bool avp_bounded_length, avp_eof_response;
     int64_t es_served_until, es_head;
     int64_t avp_eof_parked_since, avp_eof_parked_position, avp_eof_parked_end;
+    double speed;
 };
 struct ao {
     struct priv *priv;
     _Atomic float gain;
-    int fallback_requests, stopped_clocks;
+    int fallback_requests, stopped_clocks, speed_changes;
+    struct buffer_state *buffer_state;
+    bool device_clock;
 };
-static int64_t now;
-static int64_t mp_time_ns(void) { return now; }
 static void avp_timer_idle(struct priv *p) { p->timer_idle = true; }
 static void ao_request_pcm_fallback(struct ao *ao) { ao->fallback_requests++; }
 static void ao_update_streaming_clock(struct ao *ao, int64_t delay, double rate, bool playing) {
     assert(delay == 0 && rate == 0 && !playing);
     ao->stopped_clocks++;
 }
+// The engine's own clock of the output.
+#include "clock.h"
+#define ao_output_speed_changed(ao, ...) ((ao)->speed_changes++, ao_output_speed_changed(ao, __VA_ARGS__))
 #include "policy.h"
 
 static struct priv state(void) {
@@ -87,7 +113,11 @@ static struct priv state(void) {
     item.status = AVPlayerItemStatusReadyToPlay;
     TestPlayer *player = [[[TestPlayer alloc] init] autorelease];
     player.timeControlStatus = AVPlayerTimeControlStatusPaused;
-    return (struct priv){.item = item, .player = player, .avp_volume = 1, .spdif_rate = 48000, .avp_lead_ns = MP_TIME_S_TO_NS(5)};
+    return (struct priv){.item = item, .player = player, .avp_volume = 1, .spdif_rate = 48000, .avp_lead_ns = MP_TIME_S_TO_NS(5), .speed = 1};
+}
+
+static struct buffer_state clock_state(void) {
+    return (struct buffer_state){.lock = PTHREAD_MUTEX_INITIALIZER, .wakeup = PTHREAD_COND_INITIALIZER, .playing = true, .output_speed = 1};
 }
 
 static void test_iec(void) {
@@ -275,6 +305,61 @@ static void test_volume(void) {
     assert(p.player.muted && !q.player.muted);
 }
 
+static void test_speed(void) {
+    struct priv p = state();
+    struct buffer_state buffer = clock_state();
+    struct ao a = {.priv = &p, .gain = 1, .buffer_state = &buffer, .device_clock = true};
+    now = MP_TIME_S_TO_NS(1);
+    // Before the stream starts, a speed waits for the first rate.
+    avp_set_speed(&a, 1.5);
+    assert(p.speed == 1.5 && a.speed_changes == 1 && buffer.output_speed == 1.5 && p.player.rate == 0);
+    p.avp_playing = true;
+    p.es_pts = MP_TIME_S_TO_NS(10);
+    avp_update_transport(&a);
+    assert(p.avp_rate_applied && p.player.rate == 1.5f && !p.player.hostTimedRates);
+    // While the item primes, its clock has not started. A rate at a host time
+    // would start it before the sound is loaded.
+    avp_set_speed(&a, 1.25);
+    assert(p.avp_start_deadline >= 0 && p.player.rate == 1.25f && !p.player.hostTimedRates && a.speed_changes == 2);
+    // Once the clock runs, the same item goes on at the new speed, from now.
+    p.item.observedTime = CMTimeMake(1, 2);
+    avp_update_transport(&a);
+    assert(p.avp_start_deadline < 0);
+    avp_set_speed(&a, 1.5);
+    assert(p.player.rate == 1.5f && p.player.hostTimedRates == 1 && a.speed_changes == 3 && !p.item.seeks && !a.fallback_requests);
+    // Below speed 1 only an item that plays slow forward keeps going.
+    p.item.canPlaySlowForward = YES;
+    avp_set_speed(&a, 0.75);
+    avp_update_transport(&a);
+    assert(p.player.rate == 0.75f && !a.fallback_requests);
+    p.item.canPlaySlowForward = NO;
+    avp_update_transport(&a);
+    assert(a.fallback_requests == 1 && a.stopped_clocks == 1 && p.player.rate == 0);
+    // Once PCM is requested, a speed no longer starts the player.
+    avp_set_speed(&a, 1.5);
+    assert(p.player.rate == 0 && buffer.output_speed == 1.5);
+}
+
+// The player goes on at the new rate from the host time given, and the call
+// returns later. What the engine reckons is right from that host time.
+static void test_speed_change_instant(void) {
+    struct priv p = state();
+    struct buffer_state buffer = clock_state();
+    struct ao a = {.priv = &p, .gain = 1, .buffer_state = &buffer, .device_clock = true};
+    now = MP_TIME_S_TO_NS(1);
+    p.avp_playing = p.avp_rate_applied = true;
+    p.avp_start_deadline = -1;
+    buffer.device_delay_ns = MP_TIME_S_TO_NS(2);
+    buffer.device_clock_time_ns = now;
+    buffer.device_clock_rate = 1;
+    rate_call_ns = MP_TIME_MS_TO_NS(80);
+    avp_set_speed(&a, 0.5);
+    rate_call_ns = 0;
+    assert(p.player.hostTimedRates == 1 && now == MP_TIME_S_TO_NS(1) + MP_TIME_MS_TO_NS(80));
+    // Two seconds after the change, one of the two queued has played.
+    assert(device_clock_delay(&buffer, MP_TIME_S_TO_NS(3)) == MP_TIME_S_TO_NS(1));
+}
+
 int main(void) {
     @autoreleasepool {
         test_iec();
@@ -284,7 +369,9 @@ int main(void) {
         test_stalls();
         test_tail();
         test_volume();
+        test_speed();
+        test_speed_change_instant();
     }
-    puts("Native audio: 7 production-policy checks passed with ASan/UBSan");
+    puts("Native audio: 9 production-policy checks passed with ASan/UBSan");
     return 0;
 }

@@ -1,0 +1,51 @@
+diff --git a/options/options.c b/options/options.c
+--- a/options/options.c
++++ b/options/options.c
+@@ -305,6 +305,7 @@ const struct m_sub_options mp_subtitle_sub_opts = {
+         {"stretch-dvd-subs", OPT_BOOL(stretch_dvd_subs)},
+         {"stretch-image-subs-to-screen", OPT_BOOL(stretch_image_subs)},
+         {"image-subs-video-resolution", OPT_BOOL(image_subs_video_res)},
++        {"image-subs-top-shift", OPT_FLOAT(image_subs_top_shift), M_RANGE(0, 50)},
+         {"sub-fix-timing", OPT_BOOL(sub_fix_timing)},
+         {"sub-fix-timing-threshold", OPT_INT(sub_fix_timing_threshold)},
+         {"sub-fix-timing-keep", OPT_INT(sub_fix_timing_keep)},
+diff --git a/options/options.h b/options/options.h
+--- a/options/options.h
++++ b/options/options.h
+@@ -102,6 +102,7 @@ struct mp_subtitle_opts {
+     bool stretch_dvd_subs;
+     bool stretch_image_subs;
+     bool image_subs_video_res;
++    float image_subs_top_shift;
+     bool sub_fix_timing;
+     int sub_fix_timing_threshold;
+     int sub_fix_timing_keep;
+diff --git a/sub/sd_lavc.c b/sub/sd_lavc.c
+--- a/sub/sd_lavc.c
++++ b/sub/sd_lavc.c
+@@ -507,6 +507,25 @@ static struct sub_bitmaps *get_bitmaps(struct sd *sd, struct mp_osd_res d,
+         h = MPMAX(priv->video_params.h, current->src_h);
+     }
+ 
++    // Move parts that lie wholly in the upper half down by a share of the
++    // height, never past the middle: the counterpart of sub-pos for lines at
++    // the top. Done before sub-pos, so a part sub-pos moves up into the
++    // upper half is not moved again.
++    if (opts->image_subs_top_shift > 0 && shared_opts->ass_style_override[sd->order]) {
++        float offset = opts->image_subs_top_shift / 100.0f * h;
++
++        for (int n = 0; n < res->num_parts; n++) {
++            struct sub_bitmap *sub = &res->parts[n];
++
++            // A part that crosses the middle stays where it is, as it does
++            // for sub-pos.
++            if (sub->y + sub->h > h / 2)
++                continue;
++
++            sub->y = MPMIN(sub->y + offset, h / 2 - sub->h);
++        }
++    }
++
+     if (shared_opts->sub_pos[sd->order] != 100.0f && shared_opts->ass_style_override[sd->order]) {
+         float offset = (100.0f - shared_opts->sub_pos[sd->order]) / 100.0f * h;
+ 

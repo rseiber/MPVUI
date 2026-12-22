@@ -41,7 +41,7 @@ struct MPVNativeAudioIntegrationTests {
         try await audio.wait("reference audio clock starts") { audio.number("audio-pts") > 0.5 }
         let position = audio.number("audio-pts")
         if policy == .automatic {
-            try audio.set("speed", "1.25")
+            try audio.set("pitch", "1.25")
         }
         try await audio.wait("reference plays through PCM") {
             audio.node("avfoundation-audio-spatialization")?.mapValue?["path"] == .string("sample-buffer")
@@ -138,10 +138,13 @@ struct MPVNativeAudioIntegrationTests {
 
         player.setPlaybackRate(1.25)
         player.play()
+        let ratePosition = player.position
 
-        try await eventually("public rate request uses PCM") {
-            player.playbackDiagnostics.audio.nativePath == "sample-buffer"
-                && player.playbackDiagnostics.audio.outputFormat?.contains("spdif") == false
+        // The output plays the rate itself, so compressed audio stays compressed.
+        try await eventually("public rate request keeps the native path") {
+            player.playbackDiagnostics.audio.nativePath == (decoding == .automatic ? "avplayer" : "sample-buffer")
+                && player.playbackDiagnostics.audio.outputFormat?.contains("spdif") == (decoding == .automatic)
+                && player.position > ratePosition + .milliseconds(400)
         }
 
         #expect(player.videoOutput == .sampleBuffer)
@@ -227,7 +230,8 @@ struct MPVNativeAudioIntegrationTests {
         }
     }
 
-    @Test(arguments: ["speed", "pitch", "volume", "af"], [false, true])
+    // A speed alone keeps the compressed output: MPVSpeedChangeIntegrationTests.
+    @Test(arguments: ["pitch", "volume", "af"], [false, true])
     func `Dolby recovers to PCM for audio processing`(option: String, duringPlayback: Bool) async throws {
         let value = option == "volume" ? "150" : option == "af" ? "lavfi=[volume=0.5]" : "1.25"
         var options = ["audio-spdif": "ac3,eac3", "ao": "avfoundation,"]
@@ -281,7 +285,7 @@ struct MPVNativeAudioIntegrationTests {
         try await audio.load(TestPaths.testMedia("audio-eac3-stereo.mka"))
         try await audio.wait("compressed output starts") { audio.nativeClockStarts > 0 }
         try await audio.pauseAndSeek(to: 1)
-        try audio.set("speed", "1.25")
+        try audio.set("pitch", "1.25")
         try audio.command(["seek", "3", "absolute+exact"])
         try await audio.wait("PCM honors the paused user destination") {
             audio.string("current-ao") == "avfoundation"
@@ -294,7 +298,7 @@ struct MPVNativeAudioIntegrationTests {
 
     @Test(arguments: ["avfoundation", "avfoundation,"])
     func `initial processing avoids compressed output initialization`(output: String) async throws {
-        let audio = try Session(options: ["ao": output, "audio-spdif": "ac3,eac3", "speed": "1.25", "mute": "yes"])
+        let audio = try Session(options: ["ao": output, "audio-spdif": "ac3,eac3", "pitch": "1.25", "mute": "yes"])
         defer { audio.close() }
         try await audio.load(TestPaths.testMedia("audio-eac3-stereo.mka"), resume: false)
         audio.drainEvents()
@@ -405,7 +409,7 @@ struct MPVNativeAudioIntegrationTests {
         #expect(audio.number("current-tracks/audio/demux-channel-count") == 6)
         let position = audio.number("audio-pts")
         if policy == .automatic {
-            try audio.set("speed", "1.25")
+            try audio.set("pitch", "1.25")
         }
         try await audio.wait("PCM playback continues") {
             audio.node("avfoundation-audio-spatialization")?.mapValue?["path"] == .string("sample-buffer")

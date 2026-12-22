@@ -32,7 +32,7 @@ struct InputStore {
 
         var missing: [String] = []
 
-        for source in lock.sources(for: .apple) where !gitContains(source) {
+        for source in lock.appleSources where !gitContains(source) {
             missing.append("git \(source.url) @ \(source.commit)")
         }
 

@@ -205,6 +205,8 @@ struct AppleInputs: Codable {
     let toolchain: ToolchainLock
     let slices: [Slice]
     let dependencies: [Dependency]
+    /// Libraries built from source, in the order they are built. Each may use the ones before it.
+    let libraries: [Source]
     let features: Features
     let contracts: Contracts
     let publication: Publication
@@ -276,6 +278,11 @@ struct NativeLock: Codable {
         ResolvedAppleInputs(configuration: apple, sources: sources(for: .apple))
     }
 
+    /// Everything an Apple build compiles: mpv, FFmpeg and the libraries built from source.
+    var appleSources: [Source] {
+        sources(for: .apple) + apple.libraries
+    }
+
     func sources(for platform: NativePlatform) -> [Source] {
         sources.map { $0.resolved(for: platform) }
     }
@@ -294,7 +301,7 @@ struct NativeLock: Codable {
         try unique(apple.slices.map(\.identifier), "slice identifiers")
         try require(Set(sources.map(\.id)) == ["mpv", "ffmpeg"], "Exactly mpv and ffmpeg sources are required")
         try unique(sources.map(\.id), "source IDs")
-        try unique(apple.dependencies.map(\.id), "dependency IDs")
+        try unique(apple.dependencies.map(\.id) + apple.libraries.map(\.id), "dependency IDs")
 
         for slice in apple.slices {
             let supported: [String: (String, String, String, Int, Set<String>)] = [
@@ -356,6 +363,22 @@ struct NativeLock: Codable {
             try require(Set(actual) == Set(source.resolved(for: .apple).patches.map(\.path)), "Missing or unexpected \(source.id) patches")
         }
 
+        for library in apple.libraries {
+            _ = try LibraryRecipe.archive(library.id)
+            try hex(library.commit, count: 40)
+            try https(library.url)
+            try unique(library.patches.map(\.id), "\(library.id) patch IDs")
+
+            for patch in library.patches {
+                try hex(patch.sha256)
+                try require(digest(contained(root, patch.path)) == patch.sha256, "Patch checksum drift: \(patch.path)")
+            }
+
+            let directory = root.appendingPathComponent("Build/Patches/\(library.id)")
+            let actual = try exists(directory) ? files(directory).map { String($0.path.dropFirst(root.path.count + 1)) } : []
+            try require(Set(actual) == Set(library.patches.map(\.path)), "Missing or unexpected \(library.id) patches")
+        }
+
         let androidPatches = try files(root.appendingPathComponent("Build/Android/Patches"))
             .filter { $0.pathExtension == "patch" }
             .map { String($0.path.dropFirst(root.path.count + 1)) }
@@ -413,9 +436,14 @@ struct NativeLock: Codable {
     }
 
     func source(_ id: String, platform: NativePlatform = .apple) throws -> Source {
-        guard let source = sources.first(where: { $0.id == id }) else { throw BuildError("Unknown source \(id)") }
+        if let source = sources.first(where: { $0.id == id }) {
+            return source.resolved(for: platform)
+        }
 
-        return source.resolved(for: platform)
+        guard platform == .apple, let library = apple.libraries.first(where: { $0.id == id })
+        else { throw BuildError("Unknown source \(id)") }
+
+        return library
     }
 
     func selected(profile: String, sliceNames: String?, archNames: String?, host: String) throws -> [Slice] {

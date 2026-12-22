@@ -1,0 +1,161 @@
+Subject: [PATCH] Fix three details of the speed change in the Apple audio output
+
+The PCM output gave the synchronizer a host time and then read its current
+time, two instants apart. Both now come from one host time: the time is
+the synchronizer's own at that host time. The engine reckoned its own clock
+of either output from yet a later instant, once the rate call had returned,
+and was off by that delay until the next read. It now reckons from the
+instant the new rate took effect. The compressed output set its rate at the
+current host time even while a new item still primed, and with a host time
+the player does not wait for the sound to load. Until its clock starts, the
+rate is set plainly. Two verbose lines tell how long the PCM rate call took
+and how far the first read after it moved the engine's clock.
+
+diff --git a/audio/out/ao_avfoundation.m b/audio/out/ao_avfoundation.m
+--- a/audio/out/ao_avfoundation.m
++++ b/audio/out/ao_avfoundation.m
+@@ -1183,15 +1183,23 @@ static bool set_pause(struct ao *ao, bool paused)
+ static void avp_set_speed(struct ao *ao, double speed)
+ {
+     struct priv *p = ao->priv;
++    int64_t changed_ns = mp_time_ns();
+     p->speed = speed;
+     if (p->item && p->avp_playing && p->avp_rate_applied &&
+         !p->spdif_reload_requested) {
+-        // Given the host time, the player's clock goes on at the new rate at
+-        // once; after a plain setRate it stood still for a moment.
+-        [p->player setRate:speed time:kCMTimeInvalid
+-                atHostTime:CMClockGetTime(CMClockGetHostTimeClock())];
++        if (p->avp_start_deadline >= 0) {
++            // The item still primes. A rate at a host time would start its
++            // clock without waiting for the sound to load.
++            [p->player setRate:speed];
++        } else {
++            // Given the host time, the player's clock goes on at the new rate
++            // at once; after a plain setRate it stood still for a moment.
++            CMTime host = CMClockGetTime(CMClockGetHostTimeClock());
++            changed_ns = mp_time_ns();
++            [p->player setRate:speed time:kCMTimeInvalid atHostTime:host];
++        }
+     }
+-    ao_output_speed_changed(ao, speed);
++    ao_output_speed_changed(ao, speed, changed_ns);
+ }
+ 
+ // On p->queue: the synchronizer plays the queued samples at the new speed
+@@ -1199,19 +1207,25 @@ static void avp_set_speed(struct ao *ao, double speed)
+ static void pcm_set_speed(struct ao *ao, double speed)
+ {
+     struct priv *p = ao->priv;
++    int64_t changed_ns = mp_time_ns();
+     if (speed != p->speed) {
+         if (p->feed_enabled && p->pcm_lookahead_ns)
+-            pcm_add_credit(p, mp_time_ns());
++            pcm_add_credit(p, changed_ns);
+         p->speed = speed;
+         if ([p->synchronizer rate] != 0) {
+             // Given the host time, the clock goes on at the new rate at once;
+-            // after a plain setRate it stood still for a moment.
+-            CMTime host = CMClockGetTime(CMClockGetHostTimeClock());
+-            [p->synchronizer setRate:speed time:[p->synchronizer currentTime]
+-                          atHostTime:host];
++            // after a plain setRate it stood still for a moment. The time is
++            // the synchronizer's own at that one host time.
++            CMClockRef clock = CMClockGetHostTimeClock();
++            CMTime host = CMClockGetTime(clock);
++            changed_ns = mp_time_ns();
++            CMTime time = CMSyncConvertTime(host, clock, [p->synchronizer timebase]);
++            [p->synchronizer setRate:speed time:time atHostTime:host];
++            MP_VERBOSE(ao, "Speed %.2f: the rate call took %.1f ms\n", speed,
++                       (mp_time_ns() - changed_ns) / 1e6);
+         }
+     }
+-    ao_output_speed_changed(ao, speed);
++    ao_output_speed_changed(ao, speed, changed_ns);
+ }
+ 
+ static int control(struct ao *ao, enum aocontrol cmd, void *arg)
+diff --git a/audio/out/buffer.c b/audio/out/buffer.c
+--- a/audio/out/buffer.c
++++ b/audio/out/buffer.c
+@@ -74,6 +74,7 @@ struct buffer_state {
+     // Speed the driver applies itself (AOCONTROL_SET_SPEED), 1 otherwise. A
+     // queued sample then lasts 1/output_speed of its length in real time.
+     double output_speed;
++    bool speed_changed;         // since the last read, with samples queued
+ 
+     // "Push" AOs only (AOs with driver->write).
+     bool recover_pause;         // non-hw_paused: needs to recover delay
+@@ -249,6 +250,16 @@ static int ao_read_data_locked(struct ao *ao, void **data, int samples,
+                 (int64_t)pos * MP_TIME_S_TO_NS(1) / ao->samplerate;
+             p->device_clock_time_ns = now;
+         } else {
++            if (p->speed_changed) {
++                // How far the clock reckoned at the change is off the
++                // driver's own.
++                int64_t end_ns = out_time_ns -
++                    llrint(samples * 1e9 / ao->samplerate / p->output_speed);
++                MP_VERBOSE(ao, "The first read after the change of speed moved "
++                           "the sound clock by %.1f ms\n",
++                           (p->end_time_ns - end_ns) * p->output_speed / 1e6);
++                p->speed_changed = false;
++            }
+             p->end_time_ns = out_time_ns;
+         }
+     }
+@@ -407,24 +418,26 @@ bool ao_set_output_speed(struct ao *ao, double speed)
+     return ao->driver->control(ao, AOCONTROL_SET_SPEED, &speed) == CONTROL_OK;
+ }
+ 
+-// The samples already queued play at the new speed from now on. Their
++// The samples already queued play at the new speed from changed_ns on. Their
+ // remaining real duration changes with it; the sample count does not.
+-void ao_output_speed_changed(struct ao *ao, double speed)
++void ao_output_speed_changed(struct ao *ao, double speed, int64_t changed_ns)
+ {
+     struct buffer_state *p = ao->buffer_state;
+ 
+     mp_mutex_lock(&p->lock);
+     double old = p->output_speed;
+     if (speed > 0 && speed != old) {
+-        int64_t now = mp_time_ns();
+         if (ao->device_clock) {
+-            p->device_delay_ns = device_clock_delay(p, now);
+-            p->device_clock_time_ns = now;
++            p->device_delay_ns = device_clock_delay(p, changed_ns);
++            p->device_clock_time_ns = changed_ns;
+             if (p->device_clock_rate > 0)
+                 p->device_clock_rate = speed;
+         } else {
+-            if (p->end_time_ns > now)
+-                p->end_time_ns = now + llrint((p->end_time_ns - now) * old / speed);
++            int64_t left_ns = p->end_time_ns - changed_ns;
++            if (left_ns > 0) {
++                p->end_time_ns = changed_ns + llrint(left_ns * old / speed);
++                p->speed_changed = true;
++            }
+             p->paused_delay_ns = llrint(p->paused_delay_ns * old / speed);
+         }
+         p->output_speed = speed;
+@@ -461,6 +474,7 @@ void ao_reset(struct ao *ao)
+     p->recover_pause = false;
+     p->hw_paused = false;
+     p->end_time_ns = 0;
++    p->speed_changed = false;
+     p->device_delay_ns = 0;
+     p->device_clock_rate = 0;
+     p->device_clock_time_ns = 0;
+diff --git a/audio/out/internal.h b/audio/out/internal.h
+--- a/audio/out/internal.h
++++ b/audio/out/internal.h
+@@ -239,7 +239,8 @@ int ao_read_data_converted(struct ao *ao, struct ao_convert_fmt *fmt,
+ void ao_stop_streaming(struct ao *ao);
+ 
+ // Pull AO applying AOCONTROL_SET_SPEED: call on the thread that serializes
+-// ao_read_data(), right where the new speed takes effect.
+-void ao_output_speed_changed(struct ao *ao, double speed);
++// ao_read_data(), right after the new speed took effect. changed_ns is the
++// mp_time_ns() it took effect at.
++void ao_output_speed_changed(struct ao *ao, double speed, int64_t changed_ns);
+ 
+ #endif

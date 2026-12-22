@@ -263,36 +263,6 @@
           "ffmpeg",
           "mpv"
         ],
-        "id": "libfreetype",
-        "kind": "prebuilt-sdk",
-        "runtime": [
-          {
-            "framework": "Libfreetype",
-            "module": "Libfreetype",
-            "sha256": "496ca62488530e14b1e4624d20ee2b237c0bd675cd70c19da578a5768302d02d",
-            "target": "Libfreetype",
-            "url": "https://github.com/mpvkit/libass-build/releases/download/0.17.5/Libfreetype.xcframework.zip"
-          }
-        ],
-        "sha256": "d5fb41dd3d66c6e433b389a398571b51b8d65f3f9e81f10ee61d5434a647749e",
-        "slices": [
-          "ios",
-          "isimulator",
-          "maccatalyst",
-          "macos",
-          "tvos",
-          "tvsimulator",
-          "xros",
-          "xrsimulator"
-        ],
-        "url": "https://github.com/mpvkit/libass-build/releases/download/0.17.5/libfreetype-all.zip",
-        "version": "0.17.5"
-      },
-      {
-        "consumers": [
-          "ffmpeg",
-          "mpv"
-        ],
         "id": "libfribidi",
         "kind": "prebuilt-sdk",
         "runtime": [
@@ -347,95 +317,6 @@
         ],
         "url": "https://github.com/mpvkit/libass-build/releases/download/0.17.5/libharfbuzz-all.zip",
         "version": "0.17.5"
-      },
-      {
-        "consumers": [
-          "ffmpeg",
-          "mpv"
-        ],
-        "id": "libass",
-        "kind": "prebuilt-sdk",
-        "runtime": [
-          {
-            "framework": "Libass",
-            "module": "Libass",
-            "sha256": "3f4c576d2818ceb4544aa2a20e1f55846511c5e706fd19adc3ea9fd842270498",
-            "target": "Libass",
-            "url": "https://github.com/mpvkit/libass-build/releases/download/0.17.5/Libass.xcframework.zip"
-          }
-        ],
-        "sha256": "d5e4b6046d0a4198fb97083816348b2229071749de8c429747a9558c325a1d3a",
-        "slices": [
-          "ios",
-          "isimulator",
-          "maccatalyst",
-          "macos",
-          "tvos",
-          "tvsimulator",
-          "xros",
-          "xrsimulator"
-        ],
-        "url": "https://github.com/mpvkit/libass-build/releases/download/0.17.5/libass-all.zip",
-        "version": "0.17.5"
-      },
-      {
-        "consumers": [
-          "mpv"
-        ],
-        "id": "libbluray",
-        "kind": "prebuilt-sdk",
-        "runtime": [
-          {
-            "framework": "Libbluray",
-            "module": "Libbluray",
-            "sha256": "bc037d34e2b0b5ab7f202fb371f5fb298136cc66fdf406c2172185d06f53f18d",
-            "target": "Libbluray",
-            "url": "https://github.com/mpvkit/libbluray-build/releases/download/1.4.0/Libbluray.xcframework.zip"
-          }
-        ],
-        "sha256": "c0302f43258ba41d9661dea0be4a7c9c1dd59d30d284ecfbf7319157c8e8a8de",
-        "slices": [
-          "ios",
-          "isimulator",
-          "maccatalyst",
-          "macos",
-          "tvos",
-          "tvsimulator",
-          "xros",
-          "xrsimulator"
-        ],
-        "url": "https://github.com/mpvkit/libbluray-build/releases/download/1.4.0/libbluray-all.zip",
-        "version": "1.4.0"
-      },
-      {
-        "consumers": [
-          "ffmpeg",
-          "mpv"
-        ],
-        "id": "libuavs3d",
-        "kind": "prebuilt-sdk",
-        "runtime": [
-          {
-            "framework": "Libuavs3d",
-            "module": "Libuavs3d",
-            "sha256": "bd5256081486d16c51c868d755bf70266c424b54c895269580de44ec6707f789",
-            "target": "Libuavs3d",
-            "url": "https://github.com/mpvkit/libuavs3d-build/releases/download/1.2.1-fix/Libuavs3d.xcframework.zip"
-          }
-        ],
-        "sha256": "8644c7a8182679dbe762b522356606220bb6d2196a5ec65511eda42ef48b3e7a",
-        "slices": [
-          "ios",
-          "isimulator",
-          "maccatalyst",
-          "macos",
-          "tvos",
-          "tvsimulator",
-          "xros",
-          "xrsimulator"
-        ],
-        "url": "https://github.com/mpvkit/libuavs3d-build/releases/download/1.2.1-fix/libuavs3d-all.zip",
-        "version": "1.2.1-fix"
       },
       {
         "consumers": [
@@ -526,36 +407,6 @@
         ],
         "url": "https://github.com/mpvkit/libshaderc-build/releases/download/2026.1.0/libshaderc-all.zip",
         "version": "2026.1.0"
-      },
-      {
-        "consumers": [
-          "ffmpeg",
-          "mpv"
-        ],
-        "id": "lcms2",
-        "kind": "prebuilt-sdk",
-        "runtime": [
-          {
-            "framework": "lcms2",
-            "module": "lcms2",
-            "sha256": "945a6fa36ad8b39cfb75603a84f375249bc382adde4eb8e9cfc70b8cb942312d",
-            "target": "lcms2",
-            "url": "https://github.com/mpvkit/lcms2-build/releases/download/2.18.0/lcms2.xcframework.zip"
-          }
-        ],
-        "sha256": "a101ca23ce1686eed5e0154997994e50aefaceb5179ef2b55b4d2a798425ccac",
-        "slices": [
-          "ios",
-          "isimulator",
-          "maccatalyst",
-          "macos",
-          "tvos",
-          "tvsimulator",
-          "xros",
-          "xrsimulator"
-        ],
-        "url": "https://github.com/mpvkit/lcms2-build/releases/download/2.18.0/lcms2-all.zip",
-        "version": "2.18.0"
       },
       {
         "consumers": [
@@ -677,6 +528,43 @@
       "moltenVK": true,
       "videoToolbox": true
     },
+    "libraries": [
+      {
+        "commit": "37515cf56ba3349656049edbed89ffc6f6466f2d",
+        "id": "libfreetype",
+        "patches": [],
+        "ref": "VER-2-15-0",
+        "url": "https://gitlab.freedesktop.org/freetype/freetype.git",
+        "version": "2.15.0"
+      },
+      {
+        "commit": "7717fce0d85447ef3b2df0cca2e99207c15eeecd",
+        "id": "lcms2",
+        "patches": [],
+        "ref": "lcms2.20",
+        "url": "https://github.com/mm2/Little-CMS",
+        "version": "2.20"
+      },
+      {
+        "commit": "4a05d8127f525943ebf45fdc6497c9e665947f0d",
+        "id": "libass",
+        "patches": [
+          {
+            "id": "0001-embedded-font-ownership",
+            "path": "Build/Patches/libass/0001-embedded-font-ownership.patch",
+            "sha256": "49c5d55a11d12316c5fcf454db08a7363b9ad35089aa7c658f5c354683588756"
+          },
+          {
+            "id": "0002-font-table-ownership",
+            "path": "Build/Patches/libass/0002-font-table-ownership.patch",
+            "sha256": "863389819f09fa379b5f4f502f527c4c0c23d0fc5f014ee164f6a440bf063664"
+          }
+        ],
+        "ref": "0.17.5",
+        "url": "https://github.com/libass/libass",
+        "version": "0.17.5"
+      }
+    ],
     "metadataVersion": "1.0.0-mpvui.2",
     "publication": {
       "nativePrefix": "native-",
@@ -835,7 +723,7 @@
       },
       "tools": {
         "gitMinimum": "2.39.0",
-        "glslc": "shaderc v2026.4 unknown hash, 2026-09-11\nspirv-tools v2026.4 v2022.4-1347-gef96ed76\nglslang 11.1.0-1566-ge1b562a8\n\nTarget: SPIR-V 1.0",
+        "glslc": "shaderc v2026.5-rc1 unknown hash, 2026-12-03\nspirv-tools v2026.5 v2022.4-1469-gbae21b0e\nglslang 11.1.0-1690-gd1af4663\n\nTarget: SPIR-V 1.0",
         "make": "GNU Make 3.81",
         "meson": "1.12.0",
         "nasm": "NASM version 3.02",
@@ -1141,6 +1029,54 @@
           "sha256": "c8157b160e038ec1ff7139e7853254d5918d5a62418aca805c1dbdf96cb1a60e"
         },
         {
+          "id": "0033-picture-subtitle-top-position",
+          "path": "Build/Patches/mpv/0033-picture-subtitle-top-position.patch",
+          "platforms": [
+            "apple"
+          ],
+          "sha256": "96cd79ec2897af260dd551bd3c87f26c6dd4eec6e99bbe67d4b7a12427aaa9c4"
+        },
+        {
+          "id": "0034-native-audio-output-speed",
+          "path": "Build/Patches/mpv/0034-native-audio-output-speed.patch",
+          "platforms": [
+            "apple"
+          ],
+          "sha256": "4eac086713fa3831984a3f94bb2e0cab273dcc04454b205f9ed0b61dd2d399e5"
+        },
+        {
+          "id": "0035-compressed-audio-output-speed",
+          "path": "Build/Patches/mpv/0035-compressed-audio-output-speed.patch",
+          "platforms": [
+            "apple"
+          ],
+          "sha256": "baaf953d858049b8935f5884bf339e9631c2a7c1d58b091110ed410bfad9dbf1"
+        },
+        {
+          "id": "0036-native-audio-output-mute",
+          "path": "Build/Patches/mpv/0036-native-audio-output-mute.patch",
+          "platforms": [
+            "apple"
+          ],
+          "sha256": "7c31982ca1096d8288ba825e699c2a17be99dff6fc0fd3ecb037856456da8ce3"
+        },
+        {
+          "id": "0037-picture-output-speed",
+          "path": "Build/Patches/mpv/0037-picture-output-speed.patch",
+          "platforms": [
+            "apple"
+          ],
+          "sha256": "dadb8c7233993e05e1373d65de562d5c5d3996e8dc12281ab247963c8a78f18b"
+        },
+        {
+          "id": "0038-audio-output-rate-fixes",
+          "path": "Build/Patches/mpv/0038-audio-output-rate-fixes.patch",
+          "platforms": [
+            "apple"
+          ],
+          "sha256": "5bd0488c810117d5ec99e198775a121715c83e18b26d14cf300d0e7940673a1c"
+        },
+        {
           "id": "0012-display-untimed-bitmap-subtitles",
           "path": "Build/Android/Patches/0012-display-untimed-bitmap-subtitles.patch",
           "platforms": [
@@ -1162,7 +1098,7 @@
       "version": "0.41.0"
     },
     {
-      "commit": "946fcce07b6dcd0331c8cc609192aeff5e1924f8",
+      "commit": "76c070aa057b590b75343e848f8b98b03c496572",
       "id": "ffmpeg",
       "patches": [
         {
@@ -1203,7 +1139,7 @@
           "platforms": [
             "apple"
           ],
-          "sha256": "15088a10676c4d3c4862e58e54be7902714f9040ed633b5ad8801851fdd5c026"
+          "sha256": "f29a39a7864db73d486de41233b68e12691746a242e9dcd137befa674fdb35bb"
         },
         {
           "id": "0006-videotoolbox-inband-dolby-vision",
@@ -1302,6 +1238,30 @@
           "sha256": "9f596ecbc0aa644b698bea1b6e1810702c7b59a6e18d634a3af299f5244a16ca"
         },
         {
+          "id": "0017-hevc-layer-id",
+          "path": "Build/Patches/ffmpeg/0017-hevc-layer-id.patch",
+          "platforms": [
+            "apple"
+          ],
+          "sha256": "885f07116db29b04ee5bdc209b29ba571615f69799584878a36aabd371813f66"
+        },
+        {
+          "id": "0018-hevc-collocated-motion",
+          "path": "Build/Patches/ffmpeg/0018-hevc-collocated-motion.patch",
+          "platforms": [
+            "apple"
+          ],
+          "sha256": "4b5e564ec5549034cae8c5059ba1bbccd6b38a06dee2d5928d165b23357b3fa2"
+        },
+        {
+          "id": "0019-bound-encryption-boxes",
+          "path": "Build/Patches/ffmpeg/0019-bound-encryption-boxes.patch",
+          "platforms": [
+            "apple"
+          ],
+          "sha256": "f68c1016c6d566be394a06971b0b2a08b73713aa54a5eaa818c627a150e16754"
+        },
+        {
           "id": "0001-mediacodec-dolby-vision",
           "path": "Build/Android/Patches/0001-mediacodec-dolby-vision.patch",
           "platforms": [
@@ -1374,9 +1334,9 @@
           "sha256": "e4c436a4ab36487ca4808f3b1844b3bc6a8cfb9567d2d828f83f27a485632080"
         }
       ],
-      "ref": "n9.0.2",
+      "ref": "n9.0.3",
       "url": "https://github.com/FFmpeg/FFmpeg",
-      "version": "9.0.2"
+      "version": "9.0.3"
     }
   ]
 }

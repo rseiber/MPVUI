@@ -122,7 +122,7 @@ flowchart TB
     SW --> SC
 ```
 
-The Apple build uses recipes adapted from [MPVKit](https://github.com/mpvkit/MPVKit) and pinned prebuilt dependencies from that project. This repository's build tooling produces the `Libmpv` XCFramework consumed by SwiftPM.
+The Apple build uses recipes adapted from [MPVKit](https://github.com/mpvkit/MPVKit) and pinned prebuilt dependencies from that project. mpv, FFmpeg, FreeType, Little CMS and libass are built from source. This repository's build tooling produces the `Libmpv` XCFramework consumed by SwiftPM.
 
 Android builds libmpv with pinned `mpv-android` recipes and the Android Native Development Kit (NDK). The Swift Android SDK compiles the shared core to a native library. Gradle bundles Kotlin, the Java Native Interface (JNI) bridge, the core, native dependencies, and Swift runtimes into the archive.
 

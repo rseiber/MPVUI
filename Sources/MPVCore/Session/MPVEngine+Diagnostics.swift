@@ -180,7 +180,8 @@ package extension MPVSession {
             sourceChannels: getString("current-tracks/audio/demux-channels"),
             outputChannels: getString("audio-out-params/channels"),
             outputFormat: getString("audio-out-params/format"),
-            native: getNode("avfoundation-audio-spatialization")
+            native: getNode("avfoundation-audio-spatialization"),
+            outputMuted: getFlag("ao-mute")
         )
 
         result.decoderDroppedFrames = MPVPlaybackDiagnosticsParser.nonnegative(getInt64("decoder-frame-drop-count"))
@@ -257,7 +258,8 @@ package extension MPVSession {
             sourceChannels: getString("current-tracks/audio/demux-channels"),
             outputChannels: getString("audio-out-params/channels"),
             outputFormat: getString("audio-out-params/format"),
-            native: getNode("avfoundation-audio-spatialization")
+            native: getNode("avfoundation-audio-spatialization"),
+            outputMuted: getFlag("ao-mute")
         )
 
         guard playbackDiagnostics.audio != audio else { return }

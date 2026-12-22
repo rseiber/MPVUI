@@ -46,4 +46,25 @@ struct MPVAudioPolicyTests {
             #expect(status.allowsStereoSpatialization == (output == "avfoundation" ? true : nil))
         }
     }
+
+    @Test
+    func `the output's mute is read only where it is the renderer's`() {
+        for (output, path, muted) in [
+            ("avfoundation", "sample-buffer", true as Bool?),
+            ("avfoundation", "avplayer", nil),
+            ("coreaudio", "sample-buffer", nil),
+        ] {
+            let status = MPVAudioStatusParser.parse(
+                output: output,
+                codec: "aac",
+                sourceChannels: "stereo",
+                outputChannels: "stereo",
+                outputFormat: "float",
+                native: .map(["path": .string(path)]),
+                outputMuted: true
+            )
+
+            #expect(status.isOutputMuted == muted, "\(output) \(path)")
+        }
+    }
 }

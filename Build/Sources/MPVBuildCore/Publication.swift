@@ -517,7 +517,7 @@ struct ReleaseManager {
                 let key = slice.id + "/" + arch
                 guard let components = buildRecord.combinedInputs[key] else { throw BuildError("Missing combined library input inventory") }
 
-                let names = ["mpv"] + FFmpegRecipe.libraries + graph.native
+                let names = ["mpv"] + FFmpegRecipe.libraries + graph.native.apple.libraries.map(\.id) + graph.native
                     .apple
                     .dependencies
                     .filter { $0.slices.contains(slice.id) }

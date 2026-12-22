@@ -12,7 +12,7 @@ Tests prepare media automatically, and `just setup` prepares it ahead of time. [
 | -------------- | ------------------------------------------------------------------------------------------------------------ |
 | `baseline`     | Short portrait H.264 video with audio and sidecar subtitles                                                  |
 | `multitrack`   | Audio and subtitle selection, language tags, overlapping cues, and chapters                                  |
-| `video`        | HEVC, VP9, AV1, 10-bit decoding, and high frame rates                                                        |
+| `video`        | HEVC, VP9, AV1, 10-bit decoding, high frame rates, and key frames far apart                                  |
 | `color`        | HDR10 and HLG transfer functions with wide-color metadata                                                    |
 | `dolby-vision` | Profiles 5, 8.1, and 8.4, compressed metadata, transport-stream signaling, and raw metadata for parser tests |
 | `interlaced`   | Standard-definition and high-definition MPEG-2 with both field orders                                        |

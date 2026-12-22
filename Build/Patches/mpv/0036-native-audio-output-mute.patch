@@ -1,0 +1,51 @@
+Subject: [PATCH] Play the mute in the Apple audio output
+
+The mute was a gain of zero multiplied into the samples as the output read
+them. The PCM output keeps two seconds queued on a phone, so a mute or an
+unmute was heard only once those had played. The mute now goes to the PCM
+renderer, which silences the queued sound at once, and the samples keep
+their level. A new output is muted before it is fed. On that output
+ao-mute reads and sets the same renderer mute. The compressed output and
+every other output keep the software mute.
+
+diff --git a/player/audio.c b/player/audio.c
+--- a/player/audio.c
++++ b/player/audio.c
+@@ -286,6 +286,15 @@ static float compute_replaygain(struct MPContext *mpctx)
+     return rgain;
+ }
+ 
++// The Apple PCM output mutes its renderer, which silences the sound already
++// queued at once. A mute in the gain is multiplied into the samples as the
++// output reads them, so it is heard only after the queued ones have played:
++// two seconds on a phone.
++static bool ao_mutes_itself(struct ao *ao)
++{
++    return ao && ao_is_native(ao) && !ao_is_compressed(ao);
++}
++
+ float audio_get_gain(struct MPContext *mpctx)
+ {
+     struct MPOpts *opts = mpctx->opts;
+@@ -293,7 +302,7 @@ float audio_get_gain(struct MPContext *mpctx)
+     gain = pow(gain, 3);
+     gain *= compute_replaygain(mpctx);
+     gain *= db_gain(opts->softvol_gain);
+-    if (opts->softvol_mute)
++    if (opts->softvol_mute && !ao_mutes_itself(mpctx->ao))
+         gain = 0.0;
+     return gain;
+ }
+@@ -310,6 +319,12 @@ void audio_update_volume(struct MPContext *mpctx)
+         return;
+     }
+     float gain = audio_get_gain(mpctx);
++    if (ao_mutes_itself(ao_c->ao)) {
++        // Also run before a new output is fed, so it starts muted.
++        bool mute = mpctx->opts->softvol_mute;
++        if (ao_control(ao_c->ao, AOCONTROL_SET_MUTE, &mute) != CONTROL_OK && mute)
++            gain = 0.0;
++    }
+     ao_set_gain(ao_c->ao, gain);
+ }
+ 

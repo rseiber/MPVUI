@@ -27,6 +27,10 @@ public struct MPVAudioStatus: Equatable, Sendable {
     /// Whether any active output on iOS or tvOS supports Spatial Audio with the feature enabled.
     /// The value is `nil` on macOS or when unavailable. It does not distinguish Fixed from Head Tracked.
     public var isSpatialAudioEnabledForRoute: Bool?
+    /// Whether the Apple PCM renderer is muted. mpv's mute is the renderer's own
+    /// there, so it silences the sound already queued at once. The value is `nil`
+    /// on other paths, which mute in the gain, or when unavailable.
+    public var isOutputMuted: Bool?
 
     /// Creates audio status with no observations.
     public init() {}

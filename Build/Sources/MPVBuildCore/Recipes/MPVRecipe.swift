@@ -17,7 +17,6 @@ enum MPVRecipe {
             "-Duchardet=enabled",
             "-Dvulkan=enabled",
             "-Dmoltenvk=enabled",
-            "-Dlibbluray=enabled",
             "-Dlibavdevice=enabled",
             "-Davfoundation=enabled",
             "-Dvo-avfoundation=enabled",
@@ -74,40 +73,7 @@ enum MPVRecipe {
         }
 
         let build = c.work.appendingPathComponent("build")
-        let cross = c.work.appendingPathComponent("cross.meson")
-        let flags = c.flags.map(mesonQuote).joined(separator: ", ")
-        let links = c.linkFlags.map(mesonQuote).joined(separator: ", ")
-
-        let content = try """
-        [binaries]
-        c = '/usr/bin/clang'
-        cpp = '/usr/bin/clang++'
-        objc = '/usr/bin/clang'
-        objcpp = '/usr/bin/clang++'
-        ar = \(mesonQuote(c.runner.apple("ar")))
-        strip = \(mesonQuote(c.runner.apple("strip")))
-        pkg-config = \(mesonQuote(c.runner.executable("pkg-config").path))
-        [host_machine]
-        system = 'darwin'
-        subsystem = \(mesonQuote(c.slice.variant == "simulator" ? c.slice.platform + "-simulator" : c.slice.id))
-        kernel = 'xnu'
-        cpu_family = '\(c.arch == "x86_64" ? "x86_64" : "aarch64")'
-        cpu = '\(c.arch)'
-        endian = 'little'
-        [built-in options]
-        default_library = 'static'
-        buildtype = 'release'
-        prefix = '/usr/local'
-        c_args = [\(flags)]
-        cpp_args = [\(flags)]
-        objc_args = [\(flags)]
-        objcpp_args = [\(flags)]
-        c_link_args = [\(links)]
-        cpp_link_args = [\(links)]
-        objc_link_args = [\(links)]
-        objcpp_link_args = [\(links)]
-        """
-        try put(content, cross)
+        let cross = try c.writeCrossFile()
 
         let options = options(c)
 
@@ -131,24 +97,7 @@ enum MPVRecipe {
         try put(configuration, configurationFile)
         try c.runner.run("meson", ["compile", "-C", build.path, "-j", String(c.jobs)], cwd: c.work, env: c.environment)
 
-        let install = c.work.appendingPathComponent("install")
-
-        try c.runner.run(
-            "meson",
-            ["install", "-C", build.path, "--no-rebuild"],
-            cwd: c.work,
-            env: c.environment.merging(["DESTDIR": install.path]) { _, new in new }
-        )
-
-        let stagedPrefix = install.appendingPathComponent("usr/local")
-
-        for name in try fm.contentsOfDirectory(atPath: stagedPrefix.path) {
-            try fm.copyItem(
-                at: stagedPrefix.appendingPathComponent(name),
-                to: c.prefix.appendingPathComponent(name)
-            )
-        }
-
+        try c.installWithMeson(from: build)
         try require(exists(c.prefix.appendingPathComponent("lib/libmpv.a")), "mpv install did not produce libmpv.a")
 
         // Compile the packager into Libmpv so Swift can use it without exposing FFmpeg types or symbols.

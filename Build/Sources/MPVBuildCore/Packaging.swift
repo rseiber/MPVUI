@@ -119,7 +119,7 @@ struct Packager {
             try fm.createSymbolicLink(atPath: root.appendingPathComponent(name).path, withDestinationPath: "Versions/Current/" + name)
         }
 
-        for name in ["Info.plist", "PrivacyInfo.xcprivacy"] {
+        for name in ["Info.plist", "PrivacyInfo.xcprivacy", "SOURCE_NOTICES.txt"] {
             try fm.moveItem(at: root.appendingPathComponent(name), to: version.appendingPathComponent("Resources/" + name))
         }
 
@@ -127,14 +127,12 @@ struct Packager {
         try fm.createSymbolicLink(atPath: root.appendingPathComponent("Resources").path, withDestinationPath: "Versions/Current/Resources")
     }
 
-    static func verifyPrivacyManifest(_ framework: URL, slice: Slice, expected: Data) throws {
-        let resource = slice.id == "macos" || slice.variant == "maccatalyst"
-            ? "Versions/A/Resources/PrivacyInfo.xcprivacy"
-            : "PrivacyInfo.xcprivacy"
+    static func verifyResource(_ name: String, in framework: URL, slice: Slice, expected: Data) throws {
+        let directory = slice.id == "macos" || slice.variant == "maccatalyst" ? "Versions/A/Resources/" : ""
 
         try require(
-            (try? Data(contentsOf: framework.appendingPathComponent(resource))) == expected,
-            "Missing or changed privacy manifest for \(slice.id)"
+            (try? Data(contentsOf: framework.appendingPathComponent(directory + name))) == expected,
+            "Missing or changed \(name) for \(slice.id)"
         )
     }
 
@@ -299,6 +297,8 @@ struct Packager {
                     )
 
                     try put(privacyManifest, framework.appendingPathComponent("PrivacyInfo.xcprivacy"))
+                    // An app embeds the framework alone, so the notices it has to pass on are inside.
+                    try put(notices, framework.appendingPathComponent("SOURCE_NOTICES.txt"))
 
                     if slice.id == "macos" || slice.variant == "maccatalyst" {
                         try Self.versionFramework(framework, binary: product.framework)
@@ -396,6 +396,7 @@ struct Packager {
                 "compiled-contracts",
                 "isolated-native-symbols",
                 "bundled-privacy-manifests",
+                "bundled-source-notices",
                 "ZIP-round-trip"
             ]
         }
@@ -416,6 +417,15 @@ struct Packager {
 
         var libraries = [("mpv", mpvRoot.appendingPathComponent("lib/libmpv.a"))]
         libraries += FFmpegRecipe.libraries.map { ($0, ffRoot.appendingPathComponent("lib/lib" + $0 + ".a")) }
+
+        for library in graph.native.apple.libraries {
+            guard let product = products.first(where: { $0.component == library.id && $0.slice == slice && $0.architecture == arch })
+            else { throw BuildError("Missing \(library.id) input for combined library") }
+
+            try require(record.dependencies[library.id] == product.contentDigest, "mpv was built against different \(library.id) bytes")
+            let binary = try "lib/lib\(LibraryRecipe.archive(library.id)).a"
+            try libraries.append((library.id, graph.store.path(product.directory).appendingPathComponent(binary)))
+        }
 
         let builder = DependencyBuilder(inputs: graph.inputs, runner: graph.runner, store: graph.store)
 
@@ -450,7 +460,10 @@ struct Packager {
 
     func verify(_ xcf: URL, product: ProductDefinition, slices: [Slice]) throws {
         let libraries = try XCFLibrary.all(xcf)
-        let privacyManifest = try Data(contentsOf: graph.root.appendingPathComponent("Build/PrivacyInfo.xcprivacy"))
+        let resources = try [
+            "PrivacyInfo.xcprivacy": Data(contentsOf: graph.root.appendingPathComponent("Build/PrivacyInfo.xcprivacy")),
+            "SOURCE_NOTICES.txt": Data(contentsOf: xcf.appendingPathComponent("SOURCE_NOTICES.txt"))
+        ]
 
         try require(
             Set(libraries.map(\.identifier)) == Set(slices.map(\.identifier)) && libraries.count == slices.count,
@@ -464,7 +477,9 @@ struct Packager {
             try require(Set(library.architectures) == Set(slice.architectures), "Final architecture inventory mismatch")
 
             let binary = library.binary(xcf)
-            try Self.verifyPrivacyManifest(binary.deletingLastPathComponent(), slice: slice, expected: privacyManifest)
+            for (name, expected) in resources {
+                try Self.verifyResource(name, in: binary.deletingLastPathComponent(), slice: slice, expected: expected)
+            }
             try MachO.validate(binary, slice: slice)
 
             for arch in slice.architectures {

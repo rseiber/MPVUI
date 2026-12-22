@@ -114,11 +114,6 @@ class GeneratedMediaContractTests(unittest.TestCase):
                 self.assertEqual((stream["codec_name"], stream["profile"]), ("prores_raw", clip["profile"]))
                 frame = self.first_frame(clip["file"])
                 self.assertEqual((frame["width"], frame["height"], frame["pix_fmt"]), (96, 64, "bayer_rggb16le"))
-        for clip in catalog["avs3Video"]:
-            with self.subTest(file=clip["file"]):
-                stream = self.probe(clip["file"])["streams"][0]
-                self.assertEqual(stream["codec_name"], "avs3")
-                self.assertEqual(stream["r_frame_rate"], "24/1")
 
     def test_remuxed_fixtures_keep_their_source_stream(self):
         catalog = json.loads((self.output / MANIFEST).read_text())
@@ -815,6 +810,40 @@ class GeneratedMediaContractTests(unittest.TestCase):
         keyframes = [float(packet["pts_time"]) for packet in packets if "K" in packet["flags"]]
         self.assertEqual(len(keyframes), 2)
         self.assertAlmostEqual(keyframes[1] - keyframes[0], 10, delta=0.01)
+
+    def test_speed_clips_have_key_frames_five_seconds_apart(self):
+        for name, audio_codec, seconds in [
+            ("video-h264-speed.mkv", "aac", 30),
+            ("video-h264-speed-eac3.mkv", "eac3", 30),
+            ("video-h264-speed-long.mkv", "aac", 180),
+            ("video-h264-speed-long-eac3.mkv", "eac3", 180),
+        ]:
+            with self.subTest(name=name):
+                info = self.probe(name)
+                video, audio = info["streams"]
+                self.assertEqual((video["codec_name"], video["r_frame_rate"], audio["codec_name"]), ("h264", "24/1", audio_codec))
+                self.assertAlmostEqual(float(info["format"]["duration"]), seconds, delta=0.1)
+                packets = json.loads(
+                    subprocess.check_output(
+                        [
+                            "ffprobe",
+                            "-v",
+                            "error",
+                            "-select_streams",
+                            "v:0",
+                            "-show_packets",
+                            "-show_entries",
+                            "packet=pts_time,flags",
+                            "-of",
+                            "json",
+                            str(self.output / name),
+                        ]
+                    )
+                )["packets"]
+                keyframes = [float(packet["pts_time"]) for packet in packets if "K" in packet["flags"]]
+                self.assertEqual(len(keyframes), seconds // 5)
+                for earlier, later in zip(keyframes, keyframes[1:]):
+                    self.assertAlmostEqual(later - earlier, 5, delta=0.01)
 
     def test_color_transfer_tags_and_static_metadata_survive_muxing(self):
         for name, transfer in [("color-hdr10", "smpte2084"), ("color-hlg", "arib-std-b67")]:

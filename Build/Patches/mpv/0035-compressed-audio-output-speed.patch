@@ -1,0 +1,157 @@
+Subject: [PATCH] Play the speed in the compressed audio output
+
+AVPlayer plays AC-3 and E-AC-3 at speeds from 0.5 to 2 with its own time
+pitch, so a change of speed keeps the compressed output instead of
+rebuilding it as PCM. Below speed 1 an item that cannot play slow forward
+still falls back to PCM. The rate changes at the current host time, so the
+player's clock does not stand still at the change.
+
+diff --git a/audio/out/ao_avfoundation.m b/audio/out/ao_avfoundation.m
+--- a/audio/out/ao_avfoundation.m
++++ b/audio/out/ao_avfoundation.m
+@@ -99,7 +99,7 @@ struct priv {
+     int64_t pulled_samples;      // IEC samples handed over by ao_read_data
+     int64_t es_dropped_ns;       // AU periods pulled but never appended
+     bool avp_playing;            // desired transport state
+-    bool avp_rate_applied;       // AVPlayer received rate 1
++    bool avp_rate_applied;       // AVPlayer received its playback rate
+     bool avp_start_seeked;       // seek-to-start retry used
+     bool avp_eof;
+     int64_t avp_info_deadline;   // bounded initial metadata prefill grace
+@@ -176,6 +176,10 @@ static AVAudioSpatializationFormats spatial_formats(struct priv *p)
+ // Rates Apple's time-pitch algorithms support.
+ #define PCM_SPEED_MIN (1.0 / 32)
+ #define PCM_SPEED_MAX 32.0
++// AVPlayer plays every ready item from 1 to 2. Below 1 the item must allow
++// slow forward; avp_update_transport() recovers PCM where it does not.
++#define AVP_SPEED_MIN 0.5
++#define AVP_SPEED_MAX 2.0
+ // Startup lead allows seconds of preroll before playhead moves. Steady-state
+ // cap would deadlock against frozen clock.
+ #define AVP_START_LEAD_NS(p) (2 * (p)->avp_lead_ns)
+@@ -515,6 +519,12 @@ static void avp_update_transport(struct ao *ao)
+     if (!p->avp_playing || !p->item || p->spdif_reload_requested ||
+         (p->avp_eof && p->es_pts == 0))
+         return;
++    if (p->speed < 1 && p->item.status == AVPlayerItemStatusReadyToPlay &&
++        !p->item.canPlaySlowForward) {
++        MP_WARN(ao, "compressed stream cannot play below speed 1; falling back to PCM\n");
++        spdif_reload(ao);
++        return;
++    }
+     avp_apply_volume(ao);
+     int64_t now = mp_time_ns();
+     if (!p->avp_rate_applied) {
+@@ -526,7 +536,7 @@ static void avp_update_transport(struct ao *ao)
+         }
+         // Do not await item readiness: preroll may need more reads after
+         // rejected probes. Seek-to-start breaks remaining park.
+-        [p->player setRate:1];
++        [p->player setRate:p->speed];
+         p->avp_rate_applied = true;
+         p->avp_start_deadline = now + AVP_START_GRACE_NS;
+         return;
+@@ -568,7 +578,7 @@ static void avp_update_transport(struct ao *ao)
+         p->avp_start_seeked = true;
+         p->avp_start_deadline = now + AVP_START_GRACE_NS;
+         [p->item seekToTime:kCMTimeZero completionHandler:nil];
+-        [p->player setRate:1];
++        [p->player setRate:p->speed];
+         return;
+     }
+     MP_ERR(ao, "native compressed playback did not start; falling back to PCM\n");
+@@ -722,6 +732,8 @@ static void avp_create_item(struct ao *ao)
+     p->item = [[AVPlayerItem alloc] initWithAsset:p->asset];
+     if (@available(tvOS 15.0, iOS 15.0, macOS 12.0, *))
+         p->item.allowedAudioSpatializationFormats = spatial_formats(p);
++    // Keeps the pitch at any speed, as the PCM renderer does.
++    p->item.audioTimePitchAlgorithm = AVAudioTimePitchAlgorithmSpectral;
+     p->item.canUseNetworkResourcesForLiveStreamingWhilePaused = YES;
+     [p->player replaceCurrentItemWithPlayerItem:p->item];
+ 
+@@ -1092,7 +1104,7 @@ static void start(struct ao *ao)
+             if (!p->item)
+                 avp_create_item(ao);
+             else if (p->avp_rate_applied)
+-                [p->player setRate:1];
++                [p->player setRate:p->speed];
+             avp_timer_arm(p);
+             feed_avp(ao);
+         };
+@@ -1143,7 +1155,7 @@ static bool set_pause(struct ao *ao, bool paused)
+             } else {
+                 p->avp_last_progress = mp_time_ns();
+                 if (p->avp_rate_applied) {
+-                    [p->player setRate:1];
++                    [p->player setRate:p->speed];
+                     if (p->avp_start_deadline >= 0)
+                         p->avp_start_deadline = mp_time_ns() + AVP_START_GRACE_NS;
+                 } else {
+@@ -1166,6 +1178,22 @@ static bool set_pause(struct ao *ao, bool paused)
+     return true;
+ }
+ 
++// On p->queue: AVPlayer plays the stream at the new speed with its own time
++// pitch. The stream and the item stay as they are.
++static void avp_set_speed(struct ao *ao, double speed)
++{
++    struct priv *p = ao->priv;
++    p->speed = speed;
++    if (p->item && p->avp_playing && p->avp_rate_applied &&
++        !p->spdif_reload_requested) {
++        // Given the host time, the player's clock goes on at the new rate at
++        // once; after a plain setRate it stood still for a moment.
++        [p->player setRate:speed time:kCMTimeInvalid
++                atHostTime:CMClockGetTime(CMClockGetHostTimeClock())];
++    }
++    ao_output_speed_changed(ao, speed);
++}
++
+ // On p->queue: the synchronizer plays the queued samples at the new speed
+ // from now on, so the core's clock is rescaled here as well.
+ static void pcm_set_speed(struct ao *ao, double speed)
+@@ -1192,10 +1220,16 @@ static int control(struct ao *ao, enum aocontrol cmd, void *arg)
+ 
+     if (cmd == AOCONTROL_SET_SPEED) {
+         double speed = *(double *)arg;
+-        if (p->spdif || !(speed >= PCM_SPEED_MIN && speed <= PCM_SPEED_MAX))
++        double low = p->spdif ? AVP_SPEED_MIN : PCM_SPEED_MIN;
++        double high = p->spdif ? AVP_SPEED_MAX : PCM_SPEED_MAX;
++        if (!(speed >= low && speed <= high))
+             return CONTROL_FALSE;
+         void (^speed_block)(void) = ^{
+-            pcm_set_speed(ao, speed);
++            if (p->spdif) {
++                avp_set_speed(ao, speed);
++            } else {
++                pcm_set_speed(ao, speed);
++            }
+         };
+         if (dispatch_get_specific(&avfoundation_queue_key) == p)
+             speed_block();
+diff --git a/player/audio.c b/player/audio.c
+--- a/player/audio.c
++++ b/player/audio.c
+@@ -52,6 +52,10 @@ static void ao_process(struct mp_filter *f);
+ // scaletempo2 does by default. Outside them the filters stretch the audio.
+ #define OUTPUT_SPEED_MIN 0.25
+ #define OUTPUT_SPEED_MAX 4.0
++// AVPlayer plays any ready item from 1 to 2, and slower where the item allows
++// it. The compressed output falls back to PCM where it does not.
++#define COMPRESSED_OUTPUT_SPEED_MIN 0.5
++#define COMPRESSED_OUTPUT_SPEED_MAX 2.0
+ 
+ // Processing a compressed output cannot do. A speed the output applies itself
+ // needs none.
+@@ -93,8 +97,9 @@ static double native_output_speed(struct MPContext *mpctx, bool compressed)
+ {
+     struct MPOpts *opts = mpctx->opts;
+     double speed = opts->playback_speed;
+-    if (compressed || speed == 1 || !opts->pitch_correction ||
+-        speed < OUTPUT_SPEED_MIN || speed > OUTPUT_SPEED_MAX ||
++    double low = compressed ? COMPRESSED_OUTPUT_SPEED_MIN : OUTPUT_SPEED_MIN;
++    double high = compressed ? COMPRESSED_OUTPUT_SPEED_MAX : OUTPUT_SPEED_MAX;
++    if (speed == 1 || !opts->pitch_correction || speed < low || speed > high ||
+         VS_IS_DISP(opts->vo->video_sync))
+         return 1.0;
+     return speed;

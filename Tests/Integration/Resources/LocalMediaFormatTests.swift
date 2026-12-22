@@ -182,7 +182,6 @@ struct LocalMediaFormatTests {
         let vc1: [Clip]
         let wmv3: [Clip]
         let colorVideo: [Clip]
-        let avs3Video: [Clip]
         let proresRAWVideo: [Clip]
         let apv: [Clip]
         let chromaVideo: [Clip]
@@ -549,11 +548,6 @@ struct LocalMediaFormatTests {
 
     @Test(arguments: try Catalog.load().colorVideo.filter { !$0.androidOnly })
     func `legacy video decoders present both authored colors`(clip: Clip) async throws {
-        try await expectAuthoredColors(clip)
-    }
-
-    @Test(arguments: try Catalog.load().avs3Video)
-    func `AVS3 presents both authored colors through each container reader`(clip: Clip) async throws {
         try await expectAuthoredColors(clip)
     }
 
@@ -1008,92 +1002,71 @@ struct LocalMediaFormatTests {
         try await check(complete, titles: ["Opening", "Linked", "Return"], times: [0, 0.36, 0.72])
     }
 
-    @Test(arguments: ["directory", "bd", "br", "bluray"])
-    func `clear Blu-ray opens both play items and follows chapter marks`(input: String) async throws {
+    /// The library has no disc reader: a disc's address ends in an error, even one that names a right disc.
+    @Test(arguments: ["bd", "br", "bluray"])
+    func `Blu-ray disc addresses are refused`(scheme: String) async throws {
         let disc = try TestPaths.testMedia("bluray/BDMV/MovieObject.bdmv")
             .deletingLastPathComponent()
             .deletingLastPathComponent()
-        let options = [
-            "vd": "h264,-",
-            "ad": "pcm_bluray,-",
-            "bluray-device": disc.path,
-            "audio": "auto",
-        ]
-        let session = try NativePlaybackSession(options: options)
+        let session = try NativePlaybackSession()
         defer { session.close() }
-        let source = input == "directory" ? disc.path : "\(input)://0"
-        try await session.load(argument: source, named: "authored Blu-ray title")
-        expectFormat("disc", session)
-        #expect(session.property("current-tracks/video/decoder")?.stringValue == "h264")
-        #expect(session.property("current-tracks/audio/decoder")?.stringValue == "pcm_bluray")
-        #expect(session.property("seekable")?.boolValue == true)
-        #expect(session.property("duration")?.doubleValue == 4)
-        let chapters = try #require(session.property("chapter-list")?.arrayValue)
-        #expect(chapters.compactMap { $0.mapValue?["time"]?.doubleValue } == [0, 2])
-        try await expectPrimaryColor(0, session)
-
-        for (chapter, channel) in [(1, 2), (0, 0)] {
-            try session.command(["set", "chapter", String(chapter)])
-            try await eventually("Blu-ray chapter \(chapter)") {
-                session.property("chapter")?.integerValue == Int64(chapter)
-                    && abs((session.property("time-pos")?.doubleValue ?? -1) - Double(chapter * 2)) < 0.1
-            }
-            try await expectPrimaryColor(channel, session)
-        }
-
-        try await withDecodedPCM(
-            disc,
-            argument: source,
-            options: options.merging(["vid": "no"]) { first, _ in first }
-        ) { audio in
-            expectFormat("disc", audio)
-            #expect(audio.property("current-tracks/audio/decoder")?.stringValue == "pcm_bluray")
-        } checkPCM: { file, duration in
-            #expect(abs(duration - 4) < 0.1)
-            try expectMonoTone(file, at: 0.5, frequency: 440)
-            try expectMonoTone(file, at: 2.5, frequency: 880)
+        try session.command(["loadfile", "\(scheme)://0/\(disc.path)"])
+        try await eventually("libmpv refuses \(scheme)") {
+            (session.consumeEndFileStatus() ?? 0) < 0
         }
     }
 
+    /// A disc's folder is a folder like any other: its clips open one by one, without the disc's titles and chapters.
     @Test
-    func `Blu-ray selects alternate LPCM and PGS across a chapter boundary`() async throws {
+    func `Blu-ray folder opens as its transport clips`() async throws {
         let disc = try TestPaths.testMedia("bluray/BDMV/MovieObject.bdmv")
             .deletingLastPathComponent()
             .deletingLastPathComponent()
-        let options = ["vd": "h264,-", "ad": "pcm_bluray,-", "audio": "auto", "sid": "1", "aid": "1"]
-        let session = try NativePlaybackSession(options: options)
+        let session = try NativePlaybackSession(options: ["vd": "h264,-", "ad": "pcm_bluray,-", "audio": "auto"])
         defer { session.close() }
         try await session.load(disc)
-        expectFormat("disc", session)
-        #expect(session.property("current-tracks/audio/lang")?.stringValue == "eng")
-        #expect(session.property("current-tracks/sub/codec")?.stringValue == "hdmv_pgs_subtitle")
-
-        try await seek(session, to: 0.5)
-        try await eventually("the first Blu-ray chapter displays its PGS cue") {
-            try brightPixelSamples(in: screenshot(session, mode: "subtitles")) > 4
-        }
-        try session.command(["set", "chapter", "1"])
-        try session.command(["set", "aid", "2"])
-        try await seek(session, to: 2.5)
-        try await expectPrimaryColor(2, session)
-        #expect(session.property("chapter")?.integerValue == 1)
-        #expect(session.property("current-tracks/audio/lang")?.stringValue == "spa")
+        expectFormat("mpegts", session)
+        #expect(session.property("filename")?.stringValue == "00001.m2ts")
+        #expect(session.property("chapters")?.integerValue == 0)
+        #expect(session.property("current-tracks/video/decoder")?.stringValue == "h264")
         #expect(session.property("current-tracks/audio/decoder")?.stringValue == "pcm_bluray")
-        try await eventually("the second Blu-ray chapter displays its own PGS cue") {
-            try brightPixelSamples(in: screenshot(session, mode: "subtitles")) > 4
-        }
-        try await seek(session, to: 3.25)
-        try await eventually("the second Blu-ray chapter clears its PGS cue") {
-            try brightPixelSamples(in: screenshot(session, mode: "subtitles")) == 0
-        }
+        try await expectPrimaryColor(0, session)
+    }
 
-        try await withDecodedPCM(disc, options: ["vid": "no", "ad": "pcm_bluray,-", "audio": "2"]) { audio in
-            expectFormat("disc", audio)
-            #expect(audio.property("current-tracks/audio/lang")?.stringValue == "spa")
-        } checkPCM: { file, duration in
-            #expect(abs(duration - 4) < 0.1)
-            try expectMonoTone(file, at: 0.5, frequency: 660)
-            try expectMonoTone(file, at: 2.5, frequency: 1100)
+    @Test
+    func `standalone Blu-ray transport clips select alternate LPCM and PGS`() async throws {
+        let options = ["vd": "h264,-", "ad": "pcm_bluray,-", "audio": "auto", "sid": "1", "aid": "1", "speed": "0.5"]
+        for (number, channel, frequency) in [("00001", 0, 660), ("00002", 2, 1100)] {
+            let source = try TestPaths.testMedia("bluray/BDMV/STREAM/\(number).m2ts")
+            let session = try NativePlaybackSession(options: options)
+            defer { session.close() }
+            try await session.load(source)
+            #expect(session.property("current-tracks/audio/lang")?.stringValue == "eng")
+            #expect(session.property("current-tracks/sub/codec")?.stringValue == "hdmv_pgs_subtitle")
+
+            try await expectPrimaryColor(channel, session)
+            try session.command(["set", "aid", "2"])
+            try await eventually("clip \(number) selects its alternate LPCM") {
+                session.property("current-tracks/audio/lang")?.stringValue == "spa"
+                    && session.property("current-tracks/audio/decoder")?.stringValue == "pcm_bluray"
+            }
+
+            // A clip on its own has no index, so its cue is met by playing rather than by a seek past it.
+            try session.command(["set", "pause", "no"])
+            try await eventually("clip \(number) displays its PGS cue") {
+                try brightPixelSamples(in: screenshot(session, mode: "subtitles")) > 4
+            }
+            try await eventually("clip \(number) clears its PGS cue") {
+                try (session.property("time-pos")?.doubleValue ?? 0) > 1
+                    && brightPixelSamples(in: screenshot(session, mode: "subtitles")) == 0
+            }
+
+            try await withDecodedPCM(source, options: ["vid": "no", "ad": "pcm_bluray,-", "audio": "2"]) { audio in
+                #expect(audio.property("current-tracks/audio/lang")?.stringValue == "spa")
+            } checkPCM: { file, duration in
+                #expect(abs(duration - 2) < 0.1)
+                try expectMonoTone(file, at: 0.5, frequency: frequency)
+            }
         }
     }
 

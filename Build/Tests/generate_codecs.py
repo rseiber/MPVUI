@@ -51,7 +51,6 @@ from generate_authored_formats import (
     vorbis_wave,
     westwood_snd1,
 )
-from generate_avs3 import matroska as avs3_matroska
 from generate_broadcast_formats import (
     GXF_AUDIO,
     GXF_VIDEO,
@@ -333,13 +332,6 @@ COLOR_VIDEO = (
     video("intel-h263.avi", "avi", "h263i", duration=1),
     video("nuppel-raw.nuv", "nuv", "nuv", android=True, size=(128, 96), rate="12", duration=2),
     video("nuppel-rtjpeg.nuv", "nuv", "nuv", android=True, size=(128, 96), rate="12", duration=2),
-)
-
-AVS3_VIDEO = (
-    video("avs3.mkv", "matroska", "avs3", decoder="libuavs3d", size=(128, 128), duration=1),
-    video("avs3-lavf.mkv", "matroska", "avs3", decoder="libuavs3d", size=(128, 128), duration=1, mpv=(("demuxer", "lavf"),)),
-    video("avs3.mov", "mov", "avs3", decoder="libuavs3d", size=(128, 128), duration=1),
-    video("avs3.ts", "mpegts", "avs3", decoder="libuavs3d", size=(128, 128), duration=1),
 )
 
 PRORES_RAW_VIDEO = (
@@ -1212,7 +1204,6 @@ def output_names():
         *DASH_ROLLOVER_PARTS["audio"],
         *STILLS,
         *(fixture.filename for fixture in VIDEO + COLOR_VIDEO + AUDIO + IMAGES + MF_ONLY_IMAGES),
-        *(fixture.filename for fixture in AVS3_VIDEO),
         *(fixture.filename for fixture, _, _ in PRORES_RAW_VIDEO),
         *(fixture.filename for fixture, _ in APV_VIDEO),
         *(fixture.filename for fixture, _, _ in CHROMA_VIDEO),
@@ -2987,12 +2978,6 @@ def generate(output):
             (output / fixture.filename).write_bytes(r3d(fixture.width, fixture.height))
         else:
             generate_legacy_video(output, fixture, ffmpeg)
-    avs3 = avs3_matroska()
-    for fixture in AVS3_VIDEO:
-        if fixture.muxer == "matroska":
-            (output / fixture.filename).write_bytes(avs3)
-        else:
-            ffmpeg(output, "-i", AVS3_VIDEO[0].filename, "-map", "0:v:0", "-c:v", "copy", "-f", fixture.muxer, fixture.filename)
     for fixture, tag, _ in PRORES_RAW_VIDEO:
         generate_prores_raw(output, fixture, tag, ffmpeg)
     for fixture, profile in APV_VIDEO:
@@ -3687,7 +3672,6 @@ def generate(output):
             {
                 "video": [fixture.expectation() for fixture in VIDEO],
                 "colorVideo": [fixture.expectation() for fixture in COLOR_VIDEO],
-                "avs3Video": [fixture.expectation() for fixture in AVS3_VIDEO],
                 "proresRAWVideo": [
                     {**fixture.expectation(), "profile": profile, "mpvPixelFormat": "bayer_rggb16"}
                     for fixture, _, profile in PRORES_RAW_VIDEO

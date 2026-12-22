@@ -42,6 +42,10 @@ GROUPS = {
             "video-h264-long-gop.mkv",
             "video-h264-long-gop.mp4",
             "video-h264-long-gop.ts",
+            "video-h264-speed.mkv",
+            "video-h264-speed-eac3.mkv",
+            "video-h264-speed-long.mkv",
+            "video-h264-speed-long-eac3.mkv",
         ),
     ),
     "color": (
@@ -230,7 +234,6 @@ def prepare(output, groups=tuple(GROUPS)):
                         "generate_wave_adpcm.py",
                         "generate_console_audio.py",
                         "generate_apv.py",
-                        "generate_avs3.py",
                         "generate_prores_raw.py",
                         "generate_segmented_mappings.py",
                         "generate_speex.py",

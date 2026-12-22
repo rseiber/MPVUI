@@ -1,0 +1,78 @@
+diff --git a/libavformat/isom.h b/libavformat/isom.h
+index e02af09..0913e23 100644
+--- a/libavformat/isom.h
++++ b/libavformat/isom.h
+@@ -391,6 +391,7 @@ typedef struct MOVContext {
+     int interleaved_read;
+     AVDictionary* decryption_keys;
+     unsigned heif_icc_profile_items;
++    int pssh_size;        ///< size of all kept 'pssh' atoms, headers included
+ } MOVContext;
+ 
+ int ff_mp4_read_descr_len(AVIOContext *pb);
+diff --git a/libavformat/mov.c b/libavformat/mov.c
+index 662e8bb..8349c21 100644
+--- a/libavformat/mov.c
++++ b/libavformat/mov.c
+@@ -8094,6 +8094,8 @@ static int mov_read_saio(MOVContext *c, AVIOContext *pb, MOVAtom atom)
+     return 0;
+ }
+ 
++#define MAX_PSSH_SIZE (1 << 16)
++
+ static int mov_read_pssh(MOVContext *c, AVIOContext *pb, MOVAtom atom)
+ {
+     AVEncryptionInitInfo *info, *old_init_info;
+@@ -8104,11 +8106,21 @@ static int mov_read_pssh(MOVContext *c, AVIOContext *pb, MOVAtom atom)
+     size_t side_data_size;
+     int ret = 0;
+     unsigned int version, kid_count, extra_data_size, alloc_size = 0;
++    int64_t left = atom.size - 24; /* version, flags, system id, data size */
+ 
+     if (c->fc->nb_streams < 1)
+         return 0;
+     st = c->fc->streams[c->fc->nb_streams-1];
+ 
++    /* Adding an atom copies all the track has so far, so the time grows with
++     * the square of their number. Keep no more than this for the whole file,
++     * and only atoms that hold as much as they say. */
++    if (left < 0 || atom.size > MAX_PSSH_SIZE - 8 - c->pssh_size) {
++        av_log(c->fc, AV_LOG_DEBUG, "Ignoring pssh of %"PRId64" bytes after %d\n",
++               atom.size, c->pssh_size);
++        return 0;
++    }
++
+     version = avio_r8(pb); /* version */
+     avio_rb24(pb);  /* flags */
+ 
+@@ -8124,10 +8136,9 @@ static int mov_read_pssh(MOVContext *c, AVIOContext *pb, MOVAtom atom)
+ 
+     if (version > 0) {
+         kid_count = avio_rb32(pb);
+-        if (kid_count >= INT_MAX / sizeof(*key_ids)) {
+-            ret = AVERROR(ENOMEM);
++        left -= 4 + 16LL * kid_count;
++        if (left < 0) /* more key ids than fit in the atom: ignore it */
+             goto finish;
+-        }
+ 
+         for (unsigned int i = 0; i < kid_count && !pb->eof_reached; i++) {
+             unsigned int min_kid_count = FFMIN(FFMAX(i + 1, 1024), kid_count);
+@@ -8160,6 +8171,8 @@ static int mov_read_pssh(MOVContext *c, AVIOContext *pb, MOVAtom atom)
+     }
+ 
+     extra_data_size = avio_rb32(pb);
++    if (extra_data_size > left) /* likewise */
++        goto finish;
+     extra_data = av_malloc(extra_data_size);
+     if (!extra_data) {
+         ret = AVERROR(ENOMEM);
+@@ -8209,6 +8222,8 @@ static int mov_read_pssh(MOVContext *c, AVIOContext *pb, MOVAtom atom)
+                                  AV_PKT_DATA_ENCRYPTION_INIT_INFO,
+                                  side_data, side_data_size, 0))
+         av_free(side_data);
++    else
++        c->pssh_size += atom.size + 8;
+ 
+ finish:
+     av_encryption_init_info_free(info);

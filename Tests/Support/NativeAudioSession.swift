@@ -13,9 +13,15 @@ final class NativeAudioSession {
     var eof = false
     var logs = ""
     private var handle: OpaquePointer?
+    private var events: [UInt32: Int] = [:]
 
     var nativeClockStarts: Int {
         logs.components(separatedBy: "native compressed clock started at").count - 1
+    }
+
+    /// Events of this kind drained so far.
+    func count(_ event: mpv_event_id) -> Int {
+        events[event.rawValue, default: 0]
     }
 
     init(options: [String: String] = [:]) throws {
@@ -115,6 +121,8 @@ final class NativeAudioSession {
 
     func drainEvents() {
         while let event = mpv_wait_event(handle, 0), event.pointee.event_id != MPV_EVENT_NONE {
+            events[event.pointee.event_id.rawValue, default: 0] += 1
+
             if event.pointee.event_id == MPV_EVENT_LOG_MESSAGE, let data = event.pointee.data {
                 let message = data.assumingMemoryBound(to: mpv_event_log_message.self).pointee
                 logs += String(cString: message.text)
@@ -127,6 +135,15 @@ final class NativeAudioSession {
                 #expect(end.reason != MPV_END_FILE_REASON_ERROR, "Native audio failed: \(logs)")
             }
         }
+    }
+
+    /// What the PCM output said of a change of speed, in the log from `offset`,
+    /// a count of UTF-8 bytes, on.
+    func speedNotes(from offset: Int) -> [String] {
+        String(decoding: logs.utf8.dropFirst(offset), as: UTF8.self)
+            .split(separator: "\n")
+            .filter { $0.contains("the rate call took") || $0.contains("moved the sound clock") }
+            .map(String.init)
     }
 
     func wait(_ context: String, timeout: Double = 15, until predicate: () -> Bool) async throws {

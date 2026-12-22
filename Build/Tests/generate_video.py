@@ -84,6 +84,44 @@ def generate(output):
             check=True,
         )
 
+    # Speed changes land between key frames 5 s apart, so a refill from the
+    # playing position has to decode from an earlier one. The same picture
+    # carries AAC, which plays as PCM, and E-AC-3, which can play compressed.
+    # The long ones put a seek far from the end, past what the outputs read
+    # ahead.
+    keyframes = ["-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "fast", "-g", "120", "-keyint_min", "120", "-sc_threshold", "0"]
+    for filename, seconds, audio in [
+        ("video-h264-speed.mkv", 30, ["sine=frequency=440:sample_rate=48000:duration={}", "-c:a", "aac"]),
+        ("video-h264-speed-eac3.mkv", 30, ["aevalsrc=0.05*sin(2*PI*440*t):s=48000:d={}:c=5.1", "-c:a", "eac3", "-b:a", "448k"]),
+        ("video-h264-speed-long.mkv", 180, ["sine=frequency=440:sample_rate=48000:duration={}", "-c:a", "aac"]),
+        ("video-h264-speed-long-eac3.mkv", 180, ["aevalsrc=0.05*sin(2*PI*440*t):s=48000:d={}:c=5.1", "-c:a", "eac3", "-b:a", "448k"]),
+    ]:
+        subprocess.run(
+            [
+                "ffmpeg",
+                "-v",
+                "error",
+                "-nostdin",
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                f"testsrc2=size=320x180:rate=24:duration={seconds}",
+                "-f",
+                "lavfi",
+                "-i",
+                audio[0].format(seconds),
+                *audio[1:],
+                *keyframes,
+                "-threads",
+                "2",
+                "-map_metadata",
+                "-1",
+                str(output / filename),
+            ],
+            check=True,
+        )
+
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)

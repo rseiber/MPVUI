@@ -140,6 +140,67 @@ struct RecipeContext: Sendable {
         try mkdir(prefix)
     }
 
+    /// Describes the target to Meson. `adding` goes after the shared compiler flags.
+    func writeCrossFile(adding: [String] = []) throws -> URL {
+        let cross = work.appendingPathComponent("cross.meson")
+        let compilerFlags = (flags + adding).map(mesonQuote).joined(separator: ", ")
+        let links = linkFlags.map(mesonQuote).joined(separator: ", ")
+
+        let content = try """
+        [binaries]
+        c = '/usr/bin/clang'
+        cpp = '/usr/bin/clang++'
+        objc = '/usr/bin/clang'
+        objcpp = '/usr/bin/clang++'
+        ar = \(mesonQuote(runner.apple("ar")))
+        strip = \(mesonQuote(runner.apple("strip")))
+        pkg-config = \(mesonQuote(runner.executable("pkg-config").path))
+        [host_machine]
+        system = 'darwin'
+        subsystem = \(mesonQuote(slice.variant == "simulator" ? slice.platform + "-simulator" : slice.id))
+        kernel = 'xnu'
+        cpu_family = '\(arch == "x86_64" ? "x86_64" : "aarch64")'
+        cpu = '\(arch)'
+        endian = 'little'
+        [built-in options]
+        default_library = 'static'
+        buildtype = 'release'
+        prefix = '/usr/local'
+        c_args = [\(compilerFlags)]
+        cpp_args = [\(compilerFlags)]
+        objc_args = [\(compilerFlags)]
+        objcpp_args = [\(compilerFlags)]
+        c_link_args = [\(links)]
+        cpp_link_args = [\(links)]
+        objc_link_args = [\(links)]
+        objcpp_link_args = [\(links)]
+        """
+        try put(content, cross)
+
+        return cross
+    }
+
+    /// Installs into a staging folder first, so that Meson's `/usr/local` prefix never reaches the product.
+    func installWithMeson(from build: URL) throws {
+        let install = work.appendingPathComponent("install")
+
+        try runner.run(
+            "meson",
+            ["install", "-C", build.path, "--no-rebuild"],
+            cwd: work,
+            env: environment.merging(["DESTDIR": install.path]) { _, new in new }
+        )
+
+        let stagedPrefix = install.appendingPathComponent("usr/local")
+
+        for name in try fm.contentsOfDirectory(atPath: stagedPrefix.path) {
+            try fm.copyItem(
+                at: stagedPrefix.appendingPathComponent(name),
+                to: prefix.appendingPathComponent(name)
+            )
+        }
+    }
+
     func normalizePkgConfig() throws {
         for file in try files(prefix) where file.pathExtension == "pc" {
             var text = try String(contentsOf: file, encoding: .utf8)
@@ -249,8 +310,7 @@ enum FFmpegRecipe {
             "lcms2",
             "libplacebo",
             "libdav1d",
-            "libdovi",
-            "libuavs3d"
+            "libdovi"
         ] {
             try require(c.dependencies[id] != nil, "Missing explicit FFmpeg dependency \(id)")
             args.append("--enable-" + id)
@@ -258,7 +318,6 @@ enum FFmpegRecipe {
 
         args += [
             "--enable-decoder=libdav1d",
-            "--enable-decoder=libuavs3d",
             "--enable-filter=ass",
             "--enable-filter=subtitles",
             "--enable-filter=libplacebo"

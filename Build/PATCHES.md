@@ -29,6 +29,12 @@
 | [0019-avfoundation-buffer-reuse-and-subtitle-compositing](Patches/mpv/0019-avfoundation-buffer-reuse-and-subtitle-compositing.patch) | Apple          | Reuse frame buffers and color metadata, and reduce work when composing native subtitles.                                           |
 | [0020-unavailable-pixel-aspect-ratio](Patches/mpv/0020-unavailable-pixel-aspect-ratio.patch)                                         | Apple, Android | Omit unavailable pixel aspect ratios so invalid values don't trigger repeated state updates.                                       |
 | [0032-default-subtitle-overlay-color-space](Patches/mpv/0032-default-subtitle-overlay-color-space.patch)                             | Apple          | Give native subtitle overlays the same sRGB default as the video image when a frame carries no color space.                       |
+| [0033-picture-subtitle-top-position](Patches/mpv/0033-picture-subtitle-top-position.patch)                                           | Apple          | Add `image-subs-top-shift`, which moves image subtitles in the upper half down by a share of the height.                          |
+| [0034-native-audio-output-speed](Patches/mpv/0034-native-audio-output-speed.patch)                                                   | Apple          | Play a speed change in the native PCM output, so picture and sound go on without a refill.                                        |
+| [0035-compressed-audio-output-speed](Patches/mpv/0035-compressed-audio-output-speed.patch)                                           | Apple          | Play AC-3 and E-AC-3 at speeds from 0.5 to 2 in the compressed output instead of rebuilding it as PCM.                            |
+| [0036-native-audio-output-mute](Patches/mpv/0036-native-audio-output-mute.patch)                                                     | Apple          | Mute the native PCM renderer, not the samples, so a mute is heard at once. `ao-mute` sets the same mute: the last write wins.     |
+| [0037-picture-output-speed](Patches/mpv/0037-picture-output-speed.patch)                                                             | Apple          | Tell the picture output a change of speed, so the frames it holds play it at once. A title without sound no longer refills.       |
+| [0038-audio-output-rate-fixes](Patches/mpv/0038-audio-output-rate-fixes.patch)                                                       | Apple          | Set the PCM rate and the core's clock at one host time, and the compressed rate plainly while a new item primes.                  |
 
 ## FFmpeg
 
@@ -39,11 +45,21 @@
 | [0003-native-dolby-vision-compatibility](Patches/ffmpeg/0003-native-dolby-vision-compatibility.patch)  | Apple     | Add optional libdovi Profile 7 conversion and forward the converted RPU metadata.                                                                      |
 | [0004-hevc-diagnostic-levels](Patches/ffmpeg/0004-hevc-diagnostic-levels.patch)                        | Apple     | Reduce duplicate HEVC diagnostic messages.                                                                                                             |
 | [0005-apple-dynamic-hdr-diagnostics](Patches/ffmpeg/0005-apple-dynamic-hdr-diagnostics.patch)          | Apple     | Preserve HDR10+ metadata, submit compressed Dolby Vision Profile 8 metadata as standalone RPUs, and route native HDR diagnostics to the owning player. |
+| [0017-hevc-layer-id](Patches/ffmpeg/0017-hevc-layer-id.patch)                                          | Apple     | Refuse an HEVC layer list that names the base layer twice. Taken from FFmpeg after 9.0.3, until its next release has it.                               |
+| [0018-hevc-collocated-motion](Patches/ffmpeg/0018-hevc-collocated-motion.patch)                        | Apple     | Read an HEVC reference picture's motion with that picture's own layout. Taken from FFmpeg after 9.0.3, until its next release has it.                  |
+| [0019-bound-encryption-boxes](Patches/ffmpeg/0019-bound-encryption-boxes.patch)                        | Apple     | Keep at most 64 KB of an MP4 file's encryption boxes, measured before a box is read, and none that claims more than it holds.                          |
 | [0001-mediacodec-dolby-vision](Android/Patches/0001-mediacodec-dolby-vision.patch)                     | Android   | Select MediaCodec Dolby Vision decoders for supported native output.                                                                                   |
 | [0002-mediacodec-stall-recovery](Android/Patches/0002-mediacodec-stall-recovery.patch)                 | Android   | Bound decoder stalls so playback can recover through software decoding.                                                                                |
 | [0003-mediacodec-inband-dolby-vision](Android/Patches/0003-mediacodec-inband-dolby-vision.patch)       | Android   | Recognize Dolby Vision metadata in streams without container signaling.                                                                                |
 | [0004-mediacodec-profile7-compatibility](Android/Patches/0004-mediacodec-profile7-compatibility.patch) | Android   | Permit opt-in lossy Profile 7 conversion to Profile 8.1 for native output.                                                                             |
 | [0005-mediacodec-dovi-gpu](Android/Patches/0005-mediacodec-dovi-gpu.patch)                             | Android   | Pass supported hardware-decoded Dolby Vision frames and metadata to GPU output.                                                                        |
+
+## libass
+
+| Patch                                                                             | Platforms | Purpose                                                                                                                                |
+| --------------------------------------------------------------------------------- | --------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| [0001-embedded-font-ownership](Patches/libass/0001-embedded-font-ownership.patch) | Apple     | Leave an embedded font that cannot be added to the code that already releases it. From the main branch, until the next release has it. |
+| [0002-font-table-ownership](Patches/libass/0002-font-table-ownership.patch)       | Apple     | Leave a copied font table to HarfBuzz, which releases it itself. From the main branch, until the next release has it.                  |
 
 ## libplacebo
 

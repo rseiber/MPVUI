@@ -38,9 +38,9 @@ enum MPVAudioPerformanceWorkloads {
                     "audioOutput": "avfoundation",
                     "muted": true,
                     "fixtureSHA256": mediaSHA256,
-                    "speed": 1.25,
+                    "pitch": 1.25,
                     "pollSeconds": 0.02,
-                    "inputVersion": 1,
+                    "inputVersion": 2,
                 ],
                 "metrics": metrics,
                 "observations": [],
@@ -63,9 +63,11 @@ enum MPVAudioPerformanceWorkloads {
         var startup = Measurement(id: "native_audio_processed_startup", mediaSHA256: hash)
         var transition = Measurement(id: "native_audio_processing_transition", mediaSHA256: hash)
 
+        // A pitch needs PCM. A speed no longer does: the compressed output
+        // plays it itself.
         for _ in 0 ..< repetitions {
             do {
-                let audio = try NativeAudioSession(options: ["audio-spdif": "ac3,eac3", "speed": "1.25", "mute": "yes"])
+                let audio = try NativeAudioSession(options: ["audio-spdif": "ac3,eac3", "pitch": "1.25", "mute": "yes"])
                 defer { audio.close() }
                 let began = Timing()
                 try await audio.load(media, resume: false)
@@ -90,7 +92,7 @@ enum MPVAudioPerformanceWorkloads {
                 }
                 let position = audio.number("time-pos")
                 let began = Timing()
-                try audio.set("speed", "1.25")
+                try audio.set("pitch", "1.25")
                 try await audio.wait("PCM resumes from the audible position") {
                     audio.string("current-ao") == "avfoundation"
                         && !audio.string("audio-out-params/format").contains("spdif")

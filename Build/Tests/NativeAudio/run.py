@@ -20,6 +20,12 @@ def function(source, signature):
     return source[start : source.index("\n}", start) + 2]
 
 
+def region(source, first, last):
+    """From the start of the function `first` to the end of the function `last`."""
+    start = source.index(first)
+    return source[start : source.index("\n}", source.index(last, start)) + 2]
+
+
 def main():
     lock = inputs_for(load(ROOT), "apple")
     source = next(item for item in lock["sources"] if item["id"] == "mpv")
@@ -43,11 +49,22 @@ def main():
 
     with tempfile.TemporaryDirectory(prefix="mpv-native-audio-") as directory:
         work = Path(directory)
-        path = work / "audio/out/ao_avfoundation.m"
-        path.parent.mkdir(parents=True)
-        path.write_bytes(
-            subprocess.check_output(["git", "--git-dir", str(cache), "show", f"{source['commit']}:audio/out/ao_avfoundation.m"])
+        sources = (
+            "audio/out/ao_avfoundation.m",
+            "audio/out/ao.c",
+            "audio/out/buffer.c",
+            "player/audio.c",
+            "player/command.c",
+            "player/playloop.c",
+            "player/video.c",
+            "video/out/vo.h",
         )
+        for name in sources:
+            (work / name).parent.mkdir(parents=True, exist_ok=True)
+            (work / name).write_bytes(
+                subprocess.check_output(["git", "--git-dir", str(cache), "show", f"{source['commit']}:{name}"])
+            )
+        path = work / "audio/out/ao_avfoundation.m"
         env = dict(os.environ, GIT_CEILING_DIRECTORIES=str(work.parent))
         for patch in source["patches"]:
             subprocess.run(
@@ -55,7 +72,7 @@ def main():
                     "git",
                     "apply",
                     "--allow-empty",
-                    "--include=audio/out/ao_avfoundation.m",
+                    *(f"--include={name}" for name in sources),
                     "--include=audio/out/ao_avfoundation_iec.h",
                     str(ROOT / patch["path"]),
                 ],
@@ -73,8 +90,15 @@ def main():
             "static int64_t avp_current_time_ns(",
             "static void avp_apply_volume(",
             "static void avp_update_transport(",
+            "static void avp_set_speed(",
             "static bool avp_stream_tail_drained(",
         ]
+        # The engine's own clock of the output, and the reads that set it.
+        buffer = (work / "audio/out/buffer.c").read_text()
+        clock_signatures = ["struct buffer_state {", "static int64_t device_clock_delay(", "void ao_output_speed_changed("]
+        read_signatures = ["static int ao_read_data_locked(", "int ao_read_data("]
+        (work / "clock.h").write_text(";\n\n".join(function(buffer, signature) for signature in clock_signatures))
+        (work / "read.h").write_text("\n\n".join(function(buffer, signature) for signature in read_signatures))
         (work / "policy.h").write_text(constants + "\n\n".join(function(implementation, signature) for signature in signatures))
         pcm_signatures = [
             "static int64_t CMTimeGetNanoseconds(",
@@ -85,21 +109,62 @@ def main():
             "static void pcm_set_feeding(",
             "static bool pcm_init_feeding(",
             "static void pcm_uninit_feeding(",
+            "static void pcm_add_credit(",
             "static int pcm_request_samples(",
             "static void feed(struct ao *ao)\n{",
             "static void pcm_start(",
             "static void pcm_stop(",
             "static void pcm_set_pause(",
+            "static void pcm_set_speed(",
         ]
         (work / "pcm.h").write_text(
             constants
             + "\nstatic void feed(struct ao *ao);\n"
             + "\n\n".join(function(implementation, signature) for signature in pcm_signatures)
         )
+        # A mute end to end: the player's decision, the software gain where the
+        # output reads samples, and the Apple PCM output's feed and control.
+        mute_signatures = [signature for signature in pcm_signatures if signature != "static void pcm_set_pause("]
+        (work / "mute.h").write_text(
+            constants
+            + "\nstatic void feed(struct ao *ao);\n"
+            + "\n\n".join(function(implementation, signature) for signature in mute_signatures + ["static int control("])
+        )
+        output = (work / "audio/out/ao.c").read_text()
+        (work / "gain.h").write_text(region(output, "void ao_set_gain(", "void ao_post_process_data("))
+        player = (work / "player/audio.c").read_text()
+        (work / "volume.h").write_text(
+            function(player, "static bool ao_is_native(")
+            + "\n\n"
+            + function(player, "static bool ao_is_compressed(")
+            + "\n\n"
+            + region(player, "static double db_gain(", "void audio_update_volume(")
+        )
+        # A change of speed without sound: what the option does, and the
+        # player's wait for the next picture.
+        command = (work / "player/command.c").read_text()
+        changed = command.index("    if (opt_ptr == &opts->playback_speed || opt_ptr == &opts->playback_pitch ||")
+        video = (work / "player/video.c").read_text()
+        (work / "wait.h").write_text(
+            "\n\n".join(
+                (
+                    function((work / "video/out/vo.h").read_text(), "struct voctrl_playback_speed {") + ";",
+                    function((work / "player/playloop.c").read_text(), "double get_relative_time("),
+                    function(video, "bool video_output_takes_speed_change("),
+                    function(video, "static void handle_new_frame("),
+                    function(video, "static void update_avsync_before_frame("),
+                    "static void speed_option_changed(struct MPContext *mpctx, struct MPOpts *opts, void *opt_ptr)\n{\n"
+                    + command[changed : command.index("\n    }\n", changed) + 7]
+                    + "}",
+                )
+            )
+        )
         for name, file, flags in (
             ("policy", "policy.m", []),
             ("pcm-mobile", "pcm.m", ["-DTEST_MOBILE=1"]),
             ("pcm-desktop", "pcm.m", ["-DTEST_MOBILE=0"]),
+            ("mute", "mute.m", []),
+            ("wait", "wait.m", []),
         ):
             executable = work / name
             subprocess.run(
@@ -133,7 +198,7 @@ def main():
             subprocess.run([str(executable)], env=dict(env, ASAN_OPTIONS="detect_leaks=0", UBSAN_OPTIONS="halt_on_error=1"), check=True)
         publish_evidence(
             summary={
-                "tests": {"framework": "native", "count": 21, "outcome": "passed", "issues": 0},
+                "tests": {"framework": "native", "count": 39, "outcome": "passed", "issues": 0},
                 "nativeAudio": {
                     "sanitizers": ["address", "undefined"],
                     "implementationSHA256": hashlib.sha256(implementation.encode()).hexdigest(),
@@ -145,14 +210,20 @@ def main():
                         "decoder stalls and source underruns",
                         "EOF tail eligibility",
                         "volume isolation",
+                        "compressed output speed and slow-forward fallback",
+                        "compressed output clock from the instant of a speed change",
                         "PCM route budget and timer allocation failure",
                         "PCM frozen and runaway renderer clocks",
                         "PCM sustained playback with device-clock drift",
                         "PCM partial reads, source starvation and EOF",
                         "PCM pause, resume, seek and timer teardown",
                         "PCM invalid time and fractional queue capacity",
+                        "PCM output speed: renderer rate, preroll, read deadline, pause",
+                        "PCM clock from the instant of a speed change, and what the first read after it says",
+                        "PCM mute at the renderer: queued sound, a queue filled at 1.5x played at 0.5x, a new output, other outputs",
+                        "wait for the next picture across a change of speed without sound: playing, paused, last picture, other outputs",
                     ],
-                    "scope": "Production functions with simulated Apple clock/status inputs, including mobile and desktop PCM branches. Does not measure audible output or Atmos.",
+                    "scope": "Production functions with simulated Apple clock/status inputs, including mobile and desktop PCM branches. The mute check reads a stand-in renderer's queue and mute flag. Does not measure audible output or Atmos.",
                 },
             }
         )

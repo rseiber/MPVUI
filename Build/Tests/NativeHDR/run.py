@@ -90,6 +90,7 @@ with tempfile.TemporaryDirectory(prefix="mpv-native-hdr-tests-") as tmp:
         "static int64_t current_media_time_ns(",
         "static void reset_media_timing(",
         "static void update_media_timebase_for_frame(",
+        "static void set_media_timebase_speed(",
         "static bool draw_frame(",
     ]:
         start = vo_source.index(signature)

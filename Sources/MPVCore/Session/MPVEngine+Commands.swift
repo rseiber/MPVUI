@@ -373,6 +373,10 @@ package extension MPVSession {
             continuePreloadIfPossible()
         } else if audioSetting {
             refreshAudioState()
+
+            if Self.canonicalOptionName(name) == "mute" {
+                refreshAudioDiagnostics()
+            }
         } else if Self.textSubtitleSnapshotRefreshProperties.contains(
             name.lowercased()
         ) {

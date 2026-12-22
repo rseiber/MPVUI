@@ -6,7 +6,8 @@ package enum MPVAudioStatusParser {
         sourceChannels: String?,
         outputChannels: String?,
         outputFormat: String?,
-        native: MPVNodeValue?
+        native: MPVNodeValue?,
+        outputMuted: Bool? = nil
     ) -> MPVAudioStatus {
         var result = MPVAudioStatus()
         result.output = output
@@ -21,6 +22,11 @@ package enum MPVAudioStatusParser {
             result.allowsStereoSpatialization = fields["allows-stereo"]?.boolValue
             result.allowsMultichannelSpatialization = fields["allows-multichannel"]?.boolValue
             result.isSpatialAudioEnabledForRoute = fields["route-spatial-enabled"]?.boolValue
+        }
+
+        // `ao-mute` is the renderer's own mute only on the PCM path.
+        if result.nativePath == "sample-buffer" {
+            result.isOutputMuted = outputMuted
         }
 
         return result
