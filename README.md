@@ -17,12 +17,16 @@ release says in `SOURCES.md` where the source of every part is, and carries a
 source bundle.
 
 The branch also changes how the player plays. FFmpeg 9.0.3, FreeType 2.15.0 and Little
-CMS 2.20 are newer than in MPVUI 0.11.0. Up to release `0.11.0-lgpl.4`, these patches are
-added, each listed with its purpose in [Patches](Build/PATCHES.md):
+CMS 2.20 are newer than in MPVUI 0.11.0. These patches are added, each listed with its
+purpose in [Patches](Build/PATCHES.md); since release `0.11.0-lgpl.4`, 0038 has changed and
+0039 and 0040 are new:
 
 - **Speed.** The Apple audio and picture outputs play a change of speed themselves, so
   playback goes on without a refill: mpv patches 0034 for PCM sound from 0.25 to 4, 0035
-  for AC-3 and E-AC-3 from 0.5 to 2, 0037 for the picture and 0038 for the clocks.
+  for AC-3 and E-AC-3 from 0.5 to 2, 0037 for the picture, 0038 for the clocks and 0040 so
+  that the clock of AC-3 and E-AC-3 never goes back.
+- **Dolby sound at a high bit rate.** AC-3 and E-AC-3 start without falling back to PCM:
+  mpv patch 0039.
 - **Mute.** The Apple PCM output mutes its renderer, so a mute is heard at once: mpv
   patch 0036.
 - **Subtitles.** Subtitles drawn over video without a color space get the same sRGB
