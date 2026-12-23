@@ -1077,6 +1077,14 @@
           "sha256": "b2a01d1412f14ff1fa315b73fe5dcad1634941301ea2dc928db3f8329afd963a"
         },
         {
+          "id": "0039-compressed-audio-startup-window",
+          "path": "Build/Patches/mpv/0039-compressed-audio-startup-window.patch",
+          "platforms": [
+            "apple"
+          ],
+          "sha256": "e9e10cc8fb010c3a565b44c6fbff33ebdbbefb0c1a818bc31f2a48bb779a6b16"
+        },
+        {
           "id": "0012-display-untimed-bitmap-subtitles",
           "path": "Build/Android/Patches/0012-display-untimed-bitmap-subtitles.patch",
           "platforms": [

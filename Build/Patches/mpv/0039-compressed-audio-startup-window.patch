@@ -1,0 +1,25 @@
+Subject: [PATCH] Keep the compressed output's startup lead for the player
+
+AVPlayer reads two bytes of the elementary stream first and opens it again
+from offset zero a moment later. Between the two no request held the window,
+and it was trimmed to the 2 MB of history kept while playing. At 1536 kbit/s
+the 16 seconds handed over at the start are 3 MB, so the head was gone, the
+player failed the item and the title fell back to PCM within half a second.
+Nothing is trimmed now until the player's clock runs. The window was already
+sized for the whole startup lead at the highest legal rate.
+
+diff --git a/audio/out/ao_avfoundation.m b/audio/out/ao_avfoundation.m
+--- a/audio/out/ao_avfoundation.m
++++ b/audio/out/ao_avfoundation.m
+@@ -481,6 +481,11 @@ static void avp_serve_requests(struct ao *ao)
+         i++;
+     }
+ 
++    // Apple may open the resource again from offset zero until its clock runs.
++    // The window holds the whole startup lead.
++    if (p->avp_start_deadline >= 0)
++        return;
++
+     // Trim history beyond bound.
+     int64_t low = p->es_head + p->es_len;
+     for (AVAssetResourceLoadingRequest *req in reqs)

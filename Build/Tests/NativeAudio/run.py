@@ -88,6 +88,7 @@ def main():
             "static int64_t CMTimeGetNanoseconds(",
             "static void spdif_reload(",
             "static int64_t avp_current_time_ns(",
+            "static void avp_serve_requests(",
             "static void avp_apply_volume(",
             "static void avp_update_transport(",
             "static void avp_set_speed(",
@@ -198,7 +199,7 @@ def main():
             subprocess.run([str(executable)], env=dict(env, ASAN_OPTIONS="detect_leaks=0", UBSAN_OPTIONS="halt_on_error=1"), check=True)
         publish_evidence(
             summary={
-                "tests": {"framework": "native", "count": 39, "outcome": "passed", "issues": 0},
+                "tests": {"framework": "native", "count": 40, "outcome": "passed", "issues": 0},
                 "nativeAudio": {
                     "sanitizers": ["address", "undefined"],
                     "implementationSHA256": hashlib.sha256(implementation.encode()).hexdigest(),
@@ -207,6 +208,7 @@ def main():
                         "loader range overflow",
                         "native clock bounds",
                         "startup recovery",
+                        "startup window of a high bit rate",
                         "decoder stalls and source underruns",
                         "EOF tail eligibility",
                         "volume isolation",

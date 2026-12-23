@@ -9,10 +9,12 @@
 #define MP_TIME_MS_TO_NS(x) ((int64_t)(x) * 1000000LL)
 #define MP_TIME_S_TO_NS(x) ((int64_t)(x) * 1000000000LL)
 #define MPMAX(a, b) ((a) > (b) ? (a) : (b))
+#define MPMIN(a, b) ((a) < (b) ? (a) : (b))
 #define MPCLAMP(x, low, high) ((x) < (low) ? (low) : (x) > (high) ? (high) : (x))
 #define MP_WARN(...) ((void)0)
 #define MP_VERBOSE(...) ((void)0)
 #define MP_ERR(...) ((void)0)
+#define MP_TRACE(...) ((void)0)
 #define mp_mutex_lock pthread_mutex_lock
 #define mp_mutex_unlock pthread_mutex_unlock
 typedef pthread_mutex_t mp_mutex;
@@ -78,6 +80,69 @@ static int64_t rate_call_ns;
 }
 @end
 
+// What the player asks the output's resource for.
+@interface TestInformationRequest : NSObject
+@property(copy) NSString *contentType;
+@property long long contentLength;
+@property BOOL byteRangeAccessSupported;
+@end
+@implementation TestInformationRequest
+- (void)dealloc {
+    [_contentType release];
+    [super dealloc];
+}
+@end
+@interface TestDataRequest : NSObject
+@property long long requestedOffset, currentOffset;
+@property NSInteger requestedLength;
+@property BOOL requestsAllDataToEndOfResource;
+@property(retain) NSMutableData *received;
+- (void)respondWithData:(NSData *)data;
+@end
+@implementation TestDataRequest
+- (void)respondWithData:(NSData *)data {
+    [self.received appendData:data];
+    self.currentOffset += data.length;
+}
+- (void)dealloc {
+    [_received release];
+    [super dealloc];
+}
+@end
+@interface TestLoadingRequest : NSObject
+@property BOOL finished, cancelled;
+@property(retain) TestInformationRequest *contentInformationRequest;
+@property(retain) TestDataRequest *dataRequest;
+@property(retain) NSError *error;
+- (void)finishLoading;
+- (void)finishLoadingWithError:(NSError *)error;
+@end
+@implementation TestLoadingRequest
+- (void)finishLoading {
+    self.finished = YES;
+}
+- (void)finishLoadingWithError:(NSError *)error {
+    self.finished = YES;
+    self.error = error;
+}
+- (void)dealloc {
+    [_contentInformationRequest release];
+    [_dataRequest release];
+    [_error release];
+    [super dealloc];
+}
+@end
+@interface TestLoader : NSObject {
+  @public
+    NSMutableArray *requests;
+}
+@end
+@implementation TestLoader
+@end
+#define AVAssetResourceLoadingRequest TestLoadingRequest
+#define AVAssetResourceLoadingContentInformationRequest TestInformationRequest
+#define AVAssetResourceLoadingDataRequest TestDataRequest
+
 struct priv {
     TestItem *item;
     TestPlayer *player;
@@ -86,7 +151,11 @@ struct priv {
     bool avp_playing, avp_eof, avp_rate_applied, avp_start_seeked;
     int64_t es_pts, avp_start_deadline, avp_last_position, avp_last_progress;
     int64_t avp_primed_pts, avp_lead_ns;
-    int spdif_rate, stash_len, es_len;
+    int spdif_rate, stash_len, stash_size, es_len, es_size;
+    uint8_t *es_buf;
+    TestLoader *loader;
+    const char *spdif_uti;
+    int64_t avp_info_deadline;
     bool avp_bounded_length, avp_eof_response;
     int64_t es_served_until, es_head;
     int64_t avp_eof_parked_since, avp_eof_parked_position, avp_eof_parked_end;
@@ -163,6 +232,49 @@ static void test_ranges(void) {
     assert(avfoundation_request_end(INT64_MAX - 1, 1, false, &end) && end == INT64_MAX);
     assert(avfoundation_request_end(100, -1, true, &end) && end == INT64_MAX);
     assert(avfoundation_request_end(0, 0, false, &end) && end == 0);
+}
+
+static TestLoadingRequest *loading_request(struct priv *p, NSInteger length) {
+    TestLoadingRequest *request = [[[TestLoadingRequest alloc] init] autorelease];
+    request.dataRequest = [[[TestDataRequest alloc] init] autorelease];
+    request.dataRequest.requestedLength = length;
+    request.dataRequest.requestsAllDataToEndOfResource = length > 2;
+    request.dataRequest.received = [NSMutableData data];
+    [p->loader->requests addObject:request];
+    return request;
+}
+
+// The player reads two bytes first and comes back for all of them later. The
+// startup lead of a high bit rate is more than the history kept while playing,
+// so nothing goes before the clock runs.
+static void test_startup_window(void) {
+    enum { written = 3 << 20, history = 2 << 20 };
+    struct priv p = state();
+    struct ao a = {.priv = &p};
+    p.loader = [[[TestLoader alloc] init] autorelease];
+    p.loader->requests = [NSMutableArray array];
+    p.es_size = written + (1 << 20);
+    p.es_buf = malloc(p.es_size);
+    for (int i = 0; i < written; i++)
+        p.es_buf[i] = i >> 12;
+    p.es_len = written;
+    p.stash_size = 1;
+    p.avp_start_deadline = MP_TIME_S_TO_NS(1);
+
+    TestLoadingRequest *first = loading_request(&p, 2);
+    avp_serve_requests(&a);
+    assert(first.finished && !first.error && first.dataRequest.received.length == 2);
+    TestLoadingRequest *all = loading_request(&p, INT32_MAX);
+    avp_serve_requests(&a);
+    assert(!all.finished && all.dataRequest.received.length == written);
+    assert(!memcmp(all.dataRequest.received.bytes, p.es_buf, written));
+
+    // Playing, only the history stays, and it stays in place.
+    p.avp_start_deadline = -1;
+    avp_serve_requests(&a);
+    assert(p.es_head == written - history && p.es_len == history);
+    assert(p.es_buf[0] == (uint8_t)(p.es_head >> 12) && p.es_buf[history - 1] == (uint8_t)((written - 1) >> 12));
+    free(p.es_buf);
 }
 
 static void test_clock(void) {
@@ -370,12 +482,13 @@ int main(void) {
         test_ranges();
         test_clock();
         test_startup();
+        test_startup_window();
         test_stalls();
         test_tail();
         test_volume();
         test_speed();
         test_speed_change_instant();
     }
-    puts("Native audio: 9 production-policy checks passed with ASan/UBSan");
+    puts("Native audio: 10 production-policy checks passed with ASan/UBSan");
     return 0;
 }
