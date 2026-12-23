@@ -5,9 +5,9 @@ rise it also goes back once. The core's clock runs on at the new speed from
 the call, so the next publication of AVPlayer's clock set it back by up to
 0.2 s, also after a change to a slower speed. It now goes on at half its rate
 until AVPlayer's clock has caught up, and waits only for one that is more than
-0.4 s behind, which is sound that stands. At a steady speed the two differ by
-less than 0.2 ms. For a quarter of a second after a change, a rate of 0 read
-from AVPlayer counts as the new speed.
+0.4 s behind: sound that stands, or a speed that is dragged. At a steady speed
+the two differ by less than 0.2 ms. For a quarter of a second after a rate is
+set, a rate of 0 read from AVPlayer counts as the new speed.
 
 diff --git a/audio/out/ao_avfoundation.m b/audio/out/ao_avfoundation.m
 --- a/audio/out/ao_avfoundation.m
@@ -39,14 +39,14 @@ diff --git a/audio/out/ao_avfoundation.m b/audio/out/ao_avfoundation.m
      ao_update_streaming_clock(ao, delay, rate, !drained && !underrun);
      if (drained) {
          MP_VERBOSE(ao, "native compressed audio drained at %.6fs of %.6fs\n",
-@@ -1190,6 +1196,7 @@ static void avp_set_speed(struct ao *ao, double speed)
-     struct priv *p = ao->priv;
-     int64_t changed_ns = mp_time_ns();
-     p->speed = speed;
-+    p->speed_changed_ns = changed_ns;
-     if (p->item && p->avp_playing && p->avp_rate_applied &&
-         !p->spdif_reload_requested) {
-         // Never at a host time: AVPlayer then sometimes waits five seconds for
+@@ -1197,6 +1203,7 @@ static void avp_set_speed(struct ao *ao, double speed)
+         // clock far back. An item that still primes would also start its
+         // clock without waiting for the sound to load.
+         [p->player setRate:speed];
++        p->speed_changed_ns = changed_ns;
+     }
+     ao_output_speed_changed(ao, speed, changed_ns);
+ }
 diff --git a/audio/out/buffer.c b/audio/out/buffer.c
 --- a/audio/out/buffer.c
 +++ b/audio/out/buffer.c

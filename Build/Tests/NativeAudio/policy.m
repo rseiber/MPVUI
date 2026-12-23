@@ -539,12 +539,16 @@ struct clocks {
     // from there at the rate `next`. Until another instant it reads no rate.
     int64_t stands_until_ns, reads_none_until_ns;
     double leap, next;
-    // Asked while it stands, it answers at once, or only when the stand ends:
-    // then with the place it had when asked, or with the one it has by then.
+    // Asked while it stands, it answers at once, or only when the stand ends
+    // or after `latest_ms`: then with the place it had when asked, or with the
+    // one it has by then.
     enum { AT_ONCE, LATE_AS_ASKED, LATE_AS_ANSWERED } answers;
-    double shown, moved, flat;    // the engine's clock, in seconds
+    int latest_ms;
+    int primes_ms;             // it stands that long after a play, without a rate
+    double shown, moved, flat; // the engine's clock, in seconds
+    double ahead;              // the furthest it was ahead of the player's
     int64_t publish_ns;
-    bool stands;                  // it may stand
+    bool stands; // it may stand
 };
 static struct clocks *running;
 static void clocks_wake(void *context) { (void)context; }
@@ -568,7 +572,7 @@ static CMTime player_place(void) {
     clocks_reckon(c);
     double place = c->position;
     if (c->answers != AT_ONCE && now < c->stands_until_ns) {
-        now = c->stands_until_ns;
+        now = MPMIN(c->stands_until_ns, now + MP_TIME_MS_TO_NS(c->latest_ms));
         clocks_reckon(c);
         if (c->answers == LATE_AS_ANSWERED)
             place = c->position;
@@ -610,14 +614,25 @@ static bool clocks_pause(struct ao *ao, bool paused) {
     struct clocks *c = running;
     c->p.avp_playing = !paused;
     clocks_reckon(c);
-    clocks_place(c, c->position, paused ? 0 : c->p.speed);
+    clocks_place(c, c->position, paused || c->primes_ms ? 0 : c->p.speed);
+    if (!paused && c->primes_ms) {
+        c->stands_until_ns = c->reads_none_until_ns = now + MP_TIME_MS_TO_NS(c->primes_ms);
+        c->leap = 0;
+        c->next = c->p.speed;
+    }
     avp_publish_clock(ao);
     return true;
 }
 static const struct ao_driver clocks_driver = {.start = clocks_start, .reset = clocks_reset, .set_pause = clocks_pause};
 static void clocks_init(struct clocks *c, double speed) {
-    *c = (struct clocks){.p = state(), .buffer = clock_state()};
-    c->ao = (struct ao){.priv = &c->p, .gain = 1, .buffer_state = &c->buffer, .driver = &clocks_driver, .device_clock = true, .samplerate = 48000, .wakeup_cb = clocks_wake};
+    *c = (struct clocks){.p = state(), .buffer = clock_state(), .latest_ms = 80};
+    c->ao = (struct ao){.priv = &c->p,
+                        .gain = 1,
+                        .buffer_state = &c->buffer,
+                        .driver = &clocks_driver,
+                        .device_clock = true,
+                        .samplerate = 48000,
+                        .wakeup_cb = clocks_wake};
     c->p.item.timebase = (CMTimebaseRef)kCFNull;
     c->buffer.streaming = true;
     running = c;
@@ -648,6 +663,8 @@ static void clocks_look(struct clocks *c) {
         assert(!"the engine's clock stood");
     }
     c->shown = shown;
+    clocks_reckon(c);
+    c->ahead = fmax(c->ahead, shown - c->position);
 }
 static void clocks_run(struct clocks *c, int milliseconds) {
     for (int64_t end = now + MP_TIME_MS_TO_NS(milliseconds); now < end;) {
@@ -677,8 +694,8 @@ static const struct {
     double from, to;
     int stands_ms, reads_none_ms, leap_ms;
 } changes[] = {
-    {1.5, 1, 66, 0, 94},    {1.5, 1, 66, 109, 94},  {1, 0.5, 74, 0, 55},   {1.25, 1, 62, 86, 60}, {2, 1, 58, 0, 117},   {1, 0.5, 70, 90, 0},
-    {1, 2, 58, 0, -98},     {1, 2, 58, 110, -98},   {1, 1.25, 52, 0, -10}, {1, 1.5, 56, 93, -33}, {0.5, 1, 62, 88, -29}, {2, 0.5, 60, 0, 0},
+    {1.5, 1, 66, 0, 94}, {1.5, 1, 66, 109, 94}, {1, 0.5, 74, 0, 55},   {1.25, 1, 62, 86, 60}, {2, 1, 58, 0, 117},    {1, 0.5, 70, 90, 0},
+    {1, 2, 58, 0, -98},  {1, 2, 58, 110, -98},  {1, 1.25, 52, 0, -10}, {1, 1.5, 56, 93, -33}, {0.5, 1, 62, 88, -29}, {2, 0.5, 60, 0, 0},
 };
 static const size_t change_count = sizeof(changes) / sizeof(changes[0]);
 static void test_speed_clock(void) {
@@ -721,7 +738,8 @@ static void test_second_change(void) {
 }
 // Twenty changes 30 ms apart, upward and downward, the player's clock standing
 // after each: at worst through all of them. The engine's clock may have to wait
-// for it then, but does not go back, and meets it again after the last.
+// for it then, but does not go back, stays close by, and meets it again after
+// the last.
 static void test_drag(void) {
     for (int down = 0; down < 2; down++) {
         for (int stands_ms = 10; stands_ms <= 60; stands_ms += 10) {
@@ -737,6 +755,9 @@ static void test_drag(void) {
                 }
                 clocks_run(&c, 2600);
                 assert(clocks_agree(&c));
+                // An answer that comes late delays the publication that would
+                // have made the clock wait.
+                assert(c.ahead <= (answers == AT_ONCE ? 0.46 : 0.5));
             }
         }
     }
@@ -760,10 +781,11 @@ static void test_steady_clock(void) {
 // Sound that really stands, by itself or after a change of speed: the engine's
 // clock waits for it, close by.
 static void test_standing_clock(void) {
-    for (int kind = 0; kind < 4; kind++) {
+    for (int kind = 0; kind < 12; kind++) {
         bool changed = kind & 1, reads_none = kind & 2;
         struct clocks c;
         clocks_init(&c, 1);
+        c.answers = kind / 4;
         clocks_run(&c, 5000);
         c.stands = true;
         if (changed)
@@ -774,7 +796,8 @@ static void test_standing_clock(void) {
         c.next = changed ? 1.5 : 1;
         clocks_run(&c, 4400);
         double stood = c.shown, ahead = c.shown - c.position;
-        assert(ahead >= 0 && ahead <= (reads_none ? 0.051 + changed * 0.3 : 0.46));
+        double late = c.answers == AT_ONCE ? 0 : c.latest_ms / 1000.0;
+        assert(ahead >= 0 && ahead <= (reads_none ? 0.051 + late + changed * 0.3 : 0.46));
         clocks_run(&c, 500);
         assert(c.shown == stood);
         clocks_run(&c, 1400);
@@ -794,30 +817,35 @@ static void test_standing_clock(void) {
 static void test_ending_clock(void) {
     for (size_t i = 0; i < change_count; i++) {
         for (int left_ms = 20; left_ms <= 400; left_ms += 20) {
-            struct clocks c;
-            clocks_init(&c, changes[i].from);
-            clocks_run(&c, 1000);
-            c.p.pulled_samples = llrint((c.position + left_ms / 1000.0) * c.ao.samplerate);
-            c.p.es_pts = c.p.pulled_samples * MP_TIME_S_TO_NS(1) / c.ao.samplerate;
-            c.p.avp_eof = true;
-            double end = c.p.es_pts / 1e9;
-            c.shown = clocks_shown(&c) - 1;    // The queue was cut, not the clock.
-            avp_publish_clock(&c.ao);
-            clocks_run(&c, 1);
-            clocks_change(&c, changes[i].to, changes[i].stands_ms, changes[i].reads_none_ms, MPMAX(changes[i].leap_ms, -10));
-            c.stands = true;
-            for (int ms = 0; ms < 3000 && c.buffer.playing; ms++)
+            for (int answers = AT_ONCE; answers <= LATE_AS_ANSWERED; answers++) {
+                struct clocks c;
+                clocks_init(&c, changes[i].from);
+                c.answers = answers;
+                clocks_run(&c, 1000);
+                c.p.pulled_samples = llrint((c.position + left_ms / 1000.0) * c.ao.samplerate);
+                c.p.es_pts = c.p.pulled_samples * MP_TIME_S_TO_NS(1) / c.ao.samplerate;
+                c.p.avp_eof = true;
+                double end = c.p.es_pts / 1e9;
+                c.shown = clocks_shown(&c) - 1; // The queue was cut, not the clock.
+                avp_publish_clock(&c.ao);
                 clocks_run(&c, 1);
-            assert(!c.buffer.playing && c.ao.stopped_clocks == 1 && c.position >= end - 0.001 && fabs(c.shown - end) < 1e-6);
+                clocks_change(&c, changes[i].to, changes[i].stands_ms, changes[i].reads_none_ms, MPMAX(changes[i].leap_ms, -10));
+                c.stands = true;
+                for (int ms = 0; ms < 3000 && c.buffer.playing; ms++)
+                    clocks_run(&c, 1);
+                assert(!c.buffer.playing && c.ao.stopped_clocks == 1 && c.position >= end - 0.001 && fabs(c.shown - end) < 1e-6);
+            }
         }
     }
 }
 // What must move the clock still does, also right after a change of speed,
 // while the engine's clock is ahead of the player's.
 static void test_moved_clock(void) {
-    for (int after_ms = 0; after_ms <= 200; after_ms += 10) {
+    for (int turn = 0; turn < 63; turn++) {
+        int after_ms = turn / 3 * 10;
         struct clocks c;
         clocks_init(&c, 1);
+        c.answers = turn % 3;
         clocks_run(&c, 5000);
         if (after_ms) {
             clocks_change(&c, 2, 58, 0, -98);
@@ -866,6 +894,27 @@ static void test_moved_clock(void) {
     }
 }
 
+// A change of speed in a pause sets no rate. Play soon after it: the engine's
+// clock waits until the player's runs.
+static void test_change_in_pause(void) {
+    for (int wait_ms = 0; wait_ms <= 240; wait_ms += 40) {
+        struct clocks c;
+        clocks_init(&c, 1);
+        clocks_run(&c, 1000);
+        c.stands = true;
+        ao_set_paused(&c.ao, true, false);
+        avp_set_speed(&c.ao, 1.5);
+        clocks_run(&c, wait_ms);
+        double before = c.shown;
+        c.primes_ms = 200;
+        ao_set_paused(&c.ao, false, false);
+        clocks_run(&c, 200);
+        assert(c.shown == before);
+        clocks_run(&c, 300);
+        assert(clocks_agree(&c) && c.shown > before + 0.4);
+    }
+}
+
 int main(void) {
     @autoreleasepool {
         test_iec();
@@ -885,7 +934,8 @@ int main(void) {
         test_standing_clock();
         test_ending_clock();
         test_moved_clock();
+        test_change_in_pause();
     }
-    puts("Native audio: 17 production-policy checks passed with ASan/UBSan");
+    puts("Native audio: 18 production-policy checks passed with ASan/UBSan");
     return 0;
 }
