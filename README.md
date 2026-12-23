@@ -18,8 +18,8 @@ source bundle.
 
 The branch also changes how the player plays. FFmpeg 9.0.3, FreeType 2.15.0 and Little
 CMS 2.20 are newer than in MPVUI 0.11.0. These patches are added, each listed with its
-purpose in [Patches](Build/PATCHES.md); since release `0.11.0-lgpl.4`, 0038 has changed and
-0039 and 0040 are new:
+purpose in [Patches](Build/PATCHES.md). Release `0.11.0-lgpl.5` changes 0038 and adds 0039
+and 0040:
 
 - **Speed.** The Apple audio and picture outputs play a change of speed themselves, so
   playback goes on without a refill: mpv patches 0034 for PCM sound from 0.25 to 4, 0035
