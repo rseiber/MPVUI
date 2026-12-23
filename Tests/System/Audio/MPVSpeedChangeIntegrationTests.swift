@@ -434,19 +434,15 @@ struct MPVSpeedChangeIntegrationTests {
         }
 
         // Neither clock jumps ahead between two samples. The frame clock never
-        // steps back, the sound clock by under 5 ms; on a rise the compressed
-        // one once, within 250 ms of the change, by up to 70 ms. Without the
-        // picture the frame clock is the sound's and is judged as it.
+        // steps back, the sound clock by under 5 ms. Without the picture the
+        // frame clock is the sound's and is judged as it.
         var steps: [String] = []
-        var playerSteps: [String] = []
         for (previous, sample) in pairs {
             let allowed = (sample.elapsed - previous.elapsed) * max(speed, from, 1) + 0.15
             func judge(_ clock: String, _ before: Double, _ after: Double, sound: Bool) {
                 let step = after - before
                 let text = String(format: "%@ %.3f to %.3f at %.2f s", clock, before, after, sample.elapsed)
-                if sound && step > -0.07 && step <= -0.005 && compressed && speed > from && sample.elapsed <= 0.25 {
-                    playerSteps.append(text)
-                } else if !(step > (sound ? -0.005 : -0.001) && step < allowed) {
+                if !(step > (sound ? -0.005 : -0.001) && step < allowed) {
                     steps.append(text)
                 }
             }
@@ -454,10 +450,6 @@ struct MPVSpeedChangeIntegrationTests {
             judge("audio-pts", previous.audio, sample.audio, sound: true)
         }
         #expect(steps.isEmpty, "\(label): \(steps.prefix(5))")
-        #expect(
-            playerSteps.count <= (soundOnly ? 2 : 1),
-            "\(label): the player's clock stepped back more than once: \(playerSteps)"
-        )
     }
 
     /// The compressed output passes on the player's own clock. It plays the

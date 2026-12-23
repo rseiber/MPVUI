@@ -215,7 +215,7 @@ def main():
             subprocess.run([str(executable)], env=dict(env, ASAN_OPTIONS="detect_leaks=0", UBSAN_OPTIONS="halt_on_error=1"), check=True)
         publish_evidence(
             summary={
-                "tests": {"framework": "native", "count": 44, "outcome": "passed", "issues": 0},
+                "tests": {"framework": "native", "count": 47, "outcome": "passed", "issues": 0},
                 "nativeAudio": {
                     "sanitizers": ["address", "undefined"],
                     "implementationSHA256": hashlib.sha256(implementation.encode()).hexdigest(),
@@ -231,7 +231,10 @@ def main():
                         "compressed output speed and slow-forward fallback",
                         "compressed output clock from the instant of a speed change",
                         "compressed output clock across a change of speed: never back, never flat for a picture",
+                        "compressed output clock across a second change while the player's clock still stands",
+                        "compressed output clock across a drag of twenty changes: never back; how long it stands is not judged",
                         "compressed output clock at a steady speed",
+                        "compressed output clock to the end of the sound soon after a change of speed",
                         "compressed output clock while the sound stands or its clock goes far back",
                         "compressed output clock across a seek, a new start, pause and play",
                         "PCM route budget and timer allocation failure",
