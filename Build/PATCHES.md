@@ -36,6 +36,7 @@
 | [0037-picture-output-speed](Patches/mpv/0037-picture-output-speed.patch)                                                             | Apple          | Tell the picture output a change of speed, so the frames it holds play it at once. A title without sound no longer refills.       |
 | [0038-audio-output-rate-fixes](Patches/mpv/0038-audio-output-rate-fixes.patch)                                                       | Apple          | Set the PCM rate and the core's clock at one host time, and the compressed rate plainly.                                          |
 | [0039-compressed-audio-startup-window](Patches/mpv/0039-compressed-audio-startup-window.patch)                                       | Apple          | Keep the whole startup lead until the compressed player's clock runs, so a high bit rate no longer falls back to PCM.             |
+| [0040-compressed-audio-clock-never-back](Patches/mpv/0040-compressed-audio-clock-never-back.patch)                                   | Apple          | Never set the core's clock of the compressed output back: it runs at half its rate until the player's has caught up.              |
 
 ## FFmpeg
 

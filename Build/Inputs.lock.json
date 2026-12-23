@@ -1085,6 +1085,14 @@
           "sha256": "e9e10cc8fb010c3a565b44c6fbff33ebdbbefb0c1a818bc31f2a48bb779a6b16"
         },
         {
+          "id": "0040-compressed-audio-clock-never-back",
+          "path": "Build/Patches/mpv/0040-compressed-audio-clock-never-back.patch",
+          "platforms": [
+            "apple"
+          ],
+          "sha256": "ce994ba8a820aa9f125bb229f111c32f20c448d0cf93091d661587a4cb0c7f2b"
+        },
+        {
           "id": "0012-display-untimed-bitmap-subtitles",
           "path": "Build/Android/Patches/0012-display-untimed-bitmap-subtitles.patch",
           "platforms": [

@@ -93,13 +93,29 @@ def main():
             "static void avp_update_transport(",
             "static void avp_set_speed(",
             "static bool avp_stream_tail_drained(",
+            "static bool avp_publish_clock(",
         ]
         # The engine's own clock of the output, and the reads that set it.
         buffer = (work / "audio/out/buffer.c").read_text()
-        clock_signatures = ["struct buffer_state {", "static int64_t device_clock_delay(", "void ao_output_speed_changed("]
+        clock_signatures = [
+            "struct buffer_state {",
+            "static int64_t device_clock_delay(",
+            "static void device_clock_rebase(",
+            "void ao_output_speed_changed(",
+        ]
         read_signatures = ["static int ao_read_data_locked(", "int ao_read_data("]
         (work / "clock.h").write_text(";\n\n".join(function(buffer, signature) for signature in clock_signatures))
         (work / "read.h").write_text("\n\n".join(function(buffer, signature) for signature in read_signatures))
+        # What moves that clock: the output's publications, a start, a pause
+        # and a reset.
+        device_signatures = [
+            "#define DEVICE_CLOCK_AHEAD_NS",
+            "bool ao_is_playing(",
+            "void ao_start(",
+            "void ao_set_paused(",
+            "void ao_reset(",
+        ]
+        (work / "device.h").write_text("\n\n".join(function(buffer, signature) for signature in device_signatures))
         (work / "policy.h").write_text(constants + "\n\n".join(function(implementation, signature) for signature in signatures))
         pcm_signatures = [
             "static int64_t CMTimeGetNanoseconds(",
@@ -199,7 +215,7 @@ def main():
             subprocess.run([str(executable)], env=dict(env, ASAN_OPTIONS="detect_leaks=0", UBSAN_OPTIONS="halt_on_error=1"), check=True)
         publish_evidence(
             summary={
-                "tests": {"framework": "native", "count": 40, "outcome": "passed", "issues": 0},
+                "tests": {"framework": "native", "count": 44, "outcome": "passed", "issues": 0},
                 "nativeAudio": {
                     "sanitizers": ["address", "undefined"],
                     "implementationSHA256": hashlib.sha256(implementation.encode()).hexdigest(),
@@ -214,6 +230,10 @@ def main():
                         "volume isolation",
                         "compressed output speed and slow-forward fallback",
                         "compressed output clock from the instant of a speed change",
+                        "compressed output clock across a change of speed: never back, never flat for a picture",
+                        "compressed output clock at a steady speed",
+                        "compressed output clock while the sound stands or its clock goes far back",
+                        "compressed output clock across a seek, a new start, pause and play",
                         "PCM route budget and timer allocation failure",
                         "PCM frozen and runaway renderer clocks",
                         "PCM sustained playback with device-clock drift",

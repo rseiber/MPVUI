@@ -1,0 +1,158 @@
+Subject: [PATCH] Never set the compressed output's clock back
+
+After a change of speed AVPlayer's clock stands for 50 to 75 ms, and after a
+rise it also goes back once. The core's clock runs on at the new speed from
+the call, so the next publication of AVPlayer's clock set it back by up to
+0.2 s, also after a change to a slower speed. It now goes on at half its rate
+until AVPlayer's clock has caught up, and waits only for one that is more than
+0.4 s behind, which is sound that stands. At a steady speed the two differ by
+less than 0.2 ms. For a quarter of a second after a change, a rate of 0 read
+from AVPlayer counts as the new speed.
+
+diff --git a/audio/out/ao_avfoundation.m b/audio/out/ao_avfoundation.m
+--- a/audio/out/ao_avfoundation.m
++++ b/audio/out/ao_avfoundation.m
+@@ -146,6 +146,7 @@ struct priv {
+     // Playback speed applied here with the pitch kept (AOCONTROL_SET_SPEED).
+     // Queued samples follow a change at once. Mutate only on p->queue.
+     double speed;
++    int64_t speed_changed_ns;    // instant of the last change, on mp_time_ns()
+ };
+ 
+ // Eligibility only: Apple still honors the user's Off/Fixed/Head Tracked choice.
+@@ -180,6 +181,7 @@ static AVAudioSpatializationFormats spatial_formats(struct priv *p)
+ // slow forward; avp_update_transport() recovers PCM where it does not.
+ #define AVP_SPEED_MIN 0.5
+ #define AVP_SPEED_MAX 2.0
++#define AVP_SPEED_SETTLE_NS MP_TIME_MS_TO_NS(250)
+ // Startup lead allows seconds of preroll before playhead moves. Steady-state
+ // cap would deadlock against frozen clock.
+ #define AVP_START_LEAD_NS(p) (2 * (p)->avp_lead_ns)
+@@ -646,6 +648,10 @@ static bool avp_publish_clock(struct ao *ao)
+     // Device underrun permits refill/re-arm start(). Reuse item; EOF/seek
+     // starts new epoch.
+     bool underrun = !p->avp_eof && p->avp_start_deadline < 0 && !delay;
++    // For a moment after a change of speed the player's clock may read a rate
++    // of 0, though it goes on. The core's clock does not stand still for that.
++    if (clock_valid && !rate && mp_time_ns() - p->speed_changed_ns < AVP_SPEED_SETTLE_NS)
++        rate = p->speed;
+     ao_update_streaming_clock(ao, delay, rate, !drained && !underrun);
+     if (drained) {
+         MP_VERBOSE(ao, "native compressed audio drained at %.6fs of %.6fs\n",
+@@ -1190,6 +1196,7 @@ static void avp_set_speed(struct ao *ao, double speed)
+     struct priv *p = ao->priv;
+     int64_t changed_ns = mp_time_ns();
+     p->speed = speed;
++    p->speed_changed_ns = changed_ns;
+     if (p->item && p->avp_playing && p->avp_rate_applied &&
+         !p->spdif_reload_requested) {
+         // Never at a host time: AVPlayer then sometimes waits five seconds for
+diff --git a/audio/out/buffer.c b/audio/out/buffer.c
+--- a/audio/out/buffer.c
++++ b/audio/out/buffer.c
+@@ -64,6 +64,7 @@ struct buffer_state {
+     // Opt-in device clock under lock; may freeze during preroll/stalls unlike
+     // predicted callback-end timestamps.
+     int64_t device_delay_ns;
++    int64_t device_ahead_ns;    // how far this clock was ahead of the device's
+     int64_t device_clock_time_ns;
+     double device_clock_rate;
+     int64_t device_clock_wakeup_ns;
+@@ -185,16 +186,31 @@ static int read_buffer(struct ao *ao, void **data, int samples, bool *eof,
+ 
+ // --- native pull clock core
+ // Hold buffer lock. Stopped AO cannot expose old-epoch delay; paused/parked
+-// clock cannot drain via wall-time extrapolation.
++// clock cannot drain via wall-time extrapolation. Where the device's clock is
++// behind this one, as after a change of speed, this one does not step back:
++// it goes on at half its rate until the device's has caught up.
+ static int64_t device_clock_delay(struct buffer_state *p, int64_t now)
+ {
+     if (!p->playing)
+         return 0;
+     int64_t elapsed = p->paused ? 0 : MPMAX(now - p->device_clock_time_ns, 0);
+     int64_t played = elapsed * p->device_clock_rate;
+-    return MPMAX(p->device_delay_ns - played, 0);
++    int64_t ahead = MPMAX(p->device_ahead_ns - played / 2, 0);
++    return MPMAX(p->device_delay_ns - played - ahead, 0);
+ }
+ 
++// Hold buffer lock. Goes on from what the clock says now.
++static void device_clock_rebase(struct buffer_state *p, int64_t now)
++{
++    p->device_delay_ns = device_clock_delay(p, now);
++    p->device_ahead_ns = 0;
++    p->device_clock_time_ns = now;
++}
++
++// How far this clock may go on ahead of the device's. A device whose clock
++// falls further behind stands still, and this clock then waits for it.
++#define DEVICE_CLOCK_AHEAD_NS MP_TIME_MS_TO_NS(400)
++
+ // Publish only on serialized driver queue. Never call driver under buffer
+ // lock: reset/pause may wait on that queue. Only ao_start() restores playing,
+ // so stale callback cannot undo seek/reset.
+@@ -205,9 +221,14 @@ void ao_update_streaming_clock(struct ao *ao, int64_t delay_ns,
+     bool wakeup = false;
+     mp_mutex_lock(&p->lock);
+     if (ao->device_clock && p->playing) {
++        int64_t now = mp_time_ns();
++        int64_t shown = device_clock_delay(p, now);
+         p->device_delay_ns = MPMAX(delay_ns, 0);
+-        p->device_clock_time_ns = mp_time_ns();
++        p->device_ahead_ns = MPMAX(p->device_delay_ns - shown, 0);
++        p->device_clock_time_ns = now;
+         p->device_clock_rate = isfinite(clock_rate) ? MPCLAMP(clock_rate, 0, 4) : 0;
++        if (p->device_ahead_ns > DEVICE_CLOCK_AHEAD_NS)
++            p->device_clock_rate = 0;
+         // After compressed input drains, only the device clock advances.
+         // Wake the core to refresh playback PTS and observers, at most 20 Hz.
+         // Loader requests can publish more often than the driver's timer.
+@@ -221,6 +242,7 @@ void ao_update_streaming_clock(struct ao *ao, int64_t delay_ns,
+             p->playing = false;
+             p->streaming = false;
+             p->device_delay_ns = 0;
++            p->device_ahead_ns = 0;
+             p->device_clock_rate = 0;
+             mp_cond_broadcast(&p->wakeup);
+             wakeup = true;
+@@ -246,9 +268,8 @@ static int ao_read_data_locked(struct ao *ao, void **data, int samples,
+             // queries must not lose pulled samples before next clock
+             // publication.
+             int64_t now = mp_time_ns();
+-            p->device_delay_ns = device_clock_delay(p, now) +
+-                (int64_t)pos * MP_TIME_S_TO_NS(1) / ao->samplerate;
+-            p->device_clock_time_ns = now;
++            device_clock_rebase(p, now);
++            p->device_delay_ns += (int64_t)pos * MP_TIME_S_TO_NS(1) / ao->samplerate;
+         } else {
+             if (p->speed_changed) {
+                 // How far the clock reckoned at the change is off the
+@@ -428,8 +449,7 @@ void ao_output_speed_changed(struct ao *ao, double speed, int64_t changed_ns)
+     double old = p->output_speed;
+     if (speed > 0 && speed != old) {
+         if (ao->device_clock) {
+-            p->device_delay_ns = device_clock_delay(p, changed_ns);
+-            p->device_clock_time_ns = changed_ns;
++            device_clock_rebase(p, changed_ns);
+             if (p->device_clock_rate > 0)
+                 p->device_clock_rate = speed;
+         } else {
+@@ -476,6 +496,7 @@ void ao_reset(struct ao *ao)
+     p->end_time_ns = 0;
+     p->speed_changed = false;
+     p->device_delay_ns = 0;
++    p->device_ahead_ns = 0;
+     p->device_clock_rate = 0;
+     p->device_clock_time_ns = 0;
+ 
+@@ -565,8 +586,7 @@ void ao_set_paused(struct ao *ao, bool paused, bool eof)
+     }
+     if (ao->device_clock && paused != p->paused) {
+         int64_t now = mp_time_ns();
+-        p->device_delay_ns = device_clock_delay(p, now);
+-        p->device_clock_time_ns = now;
++        device_clock_rebase(p, now);
+     } else if (do_change_state && is_hw_paused) {
+         // A paused pull renderer retains its queued samples. Freeze their
+         // remaining duration and rebase the deadline before reads resume.
